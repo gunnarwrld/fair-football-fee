@@ -1,10 +1,20 @@
-# Fair Football Fee — Player Market Value Predictor
+# Fair Football Fee
 
 Estimates a Premier League player's crowd-sourced market valuation (`market_value_eur`) at a date $t$ from point-in-time performance statistics, injury burden and club/league context, using only data dated before $t$. Each estimate comes with a prediction interval, the SHAP drivers behind it and what-if scenarios. The stack is an XGBoost model, a FastAPI service with a Redis cache and a Next.js UI, packaged as Docker images and checked by GitHub Actions.
 
-> **Important Target Limitation**: The target variable (`market_value_eur`) is a **Transfermarkt crowd-sourced market valuation**, **not** an actual club-to-club negotiated transfer fee. Real transfer fees are heavily influenced by release clauses, buyer/seller financial leverage, amortization accounting, add-on clauses, and transfer-window urgency.
+<p align="center">
+  <img src="docs/img/player.png" alt="A player's valuation page: the model's estimate next to the Transfermarkt value, the 80% and 90% prediction intervals, and the drivers behind the estimate" width="820" />
+</p>
 
-![A player's valuation page: the model's estimate next to the Transfermarkt value, the 80% and 90% prediction intervals, and the drivers behind the estimate](docs/img/player.png)
+<p align="center">
+  <a href="https://github.com/gunnarwrld/fair-football-fee/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gunnarwrld/fair-football-fee/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
+
+> **Status:** v1.0.0. The data pipeline, model, intervals, API, UI, Docker images and load test are done, and the
+> project runs locally; there is no hosted demo.
+
+> **Important Target Limitation**: The target variable (`market_value_eur`) is a **Transfermarkt crowd-sourced market valuation**, **not** an actual club-to-club negotiated transfer fee. Real transfer fees are heavily influenced by release clauses, buyer/seller financial leverage, amortization accounting, add-on clauses, and transfer-window urgency.
 
 ## Highlights
 
@@ -14,7 +24,9 @@ Estimates a Premier League player's crowd-sourced market valuation (`market_valu
 - **A service that slows down instead of failing.** In the latest [load test](reports/phase7_load_test.md) on a laptop, cached valuations had a p95 of 48.0 ms at 200 requests/s. With Redis stopped at the same load, the API served 78 of 260 requests/s, turned the rest away at once with 503 "busy", and returned no errors.
 - **Contracts checked in CI.** The OpenAPI schema is committed, and the UI's TypeScript types are generated from it. CI fails if either drifts from the code, if the migrations stop matching the models, or if the images stop building.
 
-![The what-if panel for a squad player given about 1,000 more minutes: untouched counts keep their per-minute rate, every dependent feature is recomputed, and the estimate rises 31.5%](docs/img/whatif.png)
+<p align="center">
+  <img src="docs/img/whatif.png" alt="The what-if panel for a squad player given about 1,000 more minutes: untouched counts keep their per-minute rate, every dependent feature is recomputed, and the estimate rises 31.5%" width="820" />
+</p>
 
 ## Architecture
 
@@ -46,7 +58,7 @@ The reasons behind every choice are in [`docs/PROJECT_LOG.md`](docs/PROJECT_LOG.
 
 The model covers **Premier League players with at least 450 tracked minutes in the prior 12 months**. This scope addresses a 2023 break in source coverage and keeps training, evaluation and serving on the same population. Liga Pro Ecuador was evaluated and dropped: the open data has almost no Ecuadorian match statistics, and its rows are a survivorship sample. See [`docs/phase2_1_population_findings.md`](docs/phase2_1_population_findings.md) for the evidence.
 
-## Stack
+## Tech stack
 - **Data & ML**: Python 3.12, DuckDB, PyArrow (Parquet Lakehouse), Pandas, Scikit-Learn, XGBoost, LightGBM, Optuna, TreeSHAP, Split Conformal Prediction
 - **Backend & Caching**: FastAPI, SQLAlchemy 2.0 + Alembic, PostgreSQL 16 (6 operational serving tables), Redis 7 (cache-aside with stampede lock and graceful fallback)
 - **Frontend**: Next.js 16 (App Router), React 19, Tailwind 4, SWR; TypeScript types generated from the API's OpenAPI schema
@@ -68,7 +80,7 @@ Raw data is downloaded at run time and is **not** committed. Sources, pinned ver
 
 The plan for phases and data is in [`docs/phase0_architecture_and_data_plan.md`](docs/phase0_architecture_and_data_plan.md).
 
-## Run it locally
+## Quick start
 
 Needs Python 3.12, Docker Desktop, Node 20+ and, on macOS, `brew install libomp` (`make doctor` checks the native libraries and Docker).
 
@@ -98,7 +110,7 @@ The UI has player search, a valuation page (estimate vs the Transfermarkt value,
 
 Valuations are cached in Redis (`X-Cache: HIT/MISS/BYPASS`); if Redis is down the API keeps answering, uncached. Errors use one shape, `{"detail": {"code", "message"}}`; a 503 with `"code": "busy"` and `Retry-After` means the API is at capacity.
 
-## Checks
+## Tests and CI
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request:
 
@@ -109,7 +121,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request:
 | Frontend | `make web-check`: type-check, lint, vitest, production build |
 | Docker | both images build; the API image loads XGBoost and starts without a database, reporting it instead of crashing |
 
-Tests that need the data lakehouse (`data`) or the loaded database (`db`) run locally with `make test`. CI and the API image install the exact library versions in `constraints.txt`, the ones the model was trained and tested with.
+Run the same checks locally with `make lint`, `make test-unit` and `make web-check`. Tests that need the data lakehouse (`data`) or the loaded database (`db`) run locally with `make test`. CI and the API image install the exact library versions in `constraints.txt`, the ones the model was trained and tested with.
 
 ## License
 
