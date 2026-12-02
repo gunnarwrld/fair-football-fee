@@ -5,7 +5,7 @@ Goal: Evolve the Premier League Transfermarkt market-value predictor (XGBoost, F
 | id | task | type | size | state |
 |----|------|------|------|-------|
 | T01 | Write PLAN.md + STATUS.md from README and docs/PROJECT_LOG.md | docs | S | done |
-| T02 | Evaluate v1.1 age×minutes interaction and post-peak monotone constraint on train-only CV to address 29+ over-valuation | research | M | todo |
+| T02 | Evaluate v1.1 age×minutes interaction and post-peak monotone constraint on train-only CV to address 29+ over-valuation | research | M | partial |
 | T03 | Re-derive club-at-valuation from appearances in Phase 1 cleaning to recover ~8% excluded training rows | refactor | M | todo |
 | T04 | Add regression and truncation-invariance tests for appearance-derived club attribution | tests | S | todo |
 | T05 | Calibrate, evaluate once on test, and update model card and README metrics if v1.1.0 beats v1.0.0 in CV | feature | M | todo |
