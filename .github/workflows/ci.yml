@@ -1,5 +1,5 @@
-# Everything that can be checked without the data lakehouse or a loaded database. Tests marked `data` or
-# `db` need those and run locally (`make test`); here a fresh Postgres checks the migrations instead.
+# Unit tests, migrations, and the database-backed (`db`) tests against a seeded fixture player.
+# Tests marked `data` need the gitignored lakehouse and still run locally (`make test`).
 # Third-party actions are pinned to commit SHAs (tags can be moved), with the version in a comment.
 name: CI
 
@@ -20,7 +20,7 @@ env:
 
 jobs:
   python:
-    name: Python lint, migrations and unit tests
+    name: Python lint, migrations, unit and database tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -50,6 +50,16 @@ jobs:
       - name: Migrations build an empty database and match the SQLAlchemy models
         run: make migrate schema-check
       - run: make test-unit
+      - name: Database-backed tests run against a seeded Postgres
+        env:
+          CI_REQUIRE_DB: "1"
+        run: |
+          make seed-ci-db
+          make test-db | tee /tmp/test-db.log
+          if grep -q 'SKIPPED' /tmp/test-db.log; then
+            echo "A db-marked test was skipped; CI requires every db test to run."
+            exit 1
+          fi
 
   api-contract:
     name: API contract matches the UI's types

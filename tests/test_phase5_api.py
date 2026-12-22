@@ -1,13 +1,15 @@
 """Phase 5: what-if math, Redis cache-aside and rate limiting, and the `/v1` API contract.
 
 Unit tests use fakeredis, an in-memory repository and a tiny XGBoost model trained on obviously
-fake players. Tests marked `data` check the what-if math against the real serving rows; tests
-marked `db` run the real app against the local Postgres inside rolled-back transactions.
+fake players. Tests marked `data` check the what-if math against the real serving rows and the
+offline Phase 4 estimate for a real player; tests marked `db` run the real app against Postgres
+(the CI fixture player, or the local database from `make db`) inside rolled-back transactions.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -595,6 +597,13 @@ def test_serving_imports_nothing_outside_the_core_dependencies(fake_predictor: P
 
 # ----------------------------------------------------------------------------- real database
 
+def _db_unavailable(reason: str) -> None:
+    """Skip locally when Postgres is missing; fail in CI so a skip cannot look like a pass."""
+    if os.environ.get("CI_REQUIRE_DB") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
 def _db_engine() -> Any:
     from sqlalchemy import create_engine, inspect
     from sqlalchemy.exc import OperationalError
@@ -605,13 +614,13 @@ def _db_engine() -> Any:
     try:
         ready = inspect(engine).has_table("model_versions")
     except OperationalError:
-        pytest.skip("Postgres not reachable (run `make db`)")
+        _db_unavailable("Postgres not reachable (run `make db`)")
     if not ready:
-        pytest.skip("Schema not migrated (run `make db`)")
+        _db_unavailable("Schema not migrated (run `make db`)")
     return engine
 
 
-@pytest.mark.db
+@pytest.mark.data
 def test_real_api_matches_the_offline_phase4_estimate() -> None:
     if not (ARTIFACT_DIR / "phase4_metrics.json").exists() or not (ARTIFACT_DIR / "model.ubj").exists():
         pytest.skip("Model artifacts not present on clean clone")
@@ -626,9 +635,11 @@ def test_real_api_matches_the_offline_phase4_estimate() -> None:
             pytest.skip(f"serving state not ready: {health['problems']}")
         surname = example["full_name"].split()[-1]
         hits = client.get("/v1/players", params={"q": surname}).json()["results"]
-        hit = next(h for h in hits if h["full_name"] == example["full_name"])
-        assert hit["has_valuation"]
-        body = client.get(f"/v1/players/{hit['id']}/valuation").json()
+        match = next((h for h in hits if h["full_name"] == example["full_name"]), None)
+        if match is None:
+            pytest.skip("shap_example player is not in the serving database")
+        assert match["has_valuation"]
+        body = client.get(f"/v1/players/{match['id']}/valuation").json()
     assert body["estimate_eur"] == pytest.approx(expected, rel=1e-9)
     assert body["drivers"][0]["feature"] == example["top_drivers"][0]["feature"]
     assert len(logs) == 1
@@ -639,7 +650,7 @@ def test_real_api_values_a_player_without_injury_history() -> None:
     from sqlalchemy import text
 
     if not (ARTIFACT_DIR / "model.ubj").exists():
-        pytest.skip("Model artifacts not present on clean clone")
+        _db_unavailable("Model artifacts not present on clean clone")
     engine = _db_engine()
     with engine.connect() as conn:
         player_id = conn.execute(text(
@@ -647,7 +658,7 @@ def test_real_api_values_a_player_without_injury_history() -> None:
         )).scalar()
     engine.dispose()
     if player_id is None:
-        pytest.skip("every serving player has an injury history")
+        _db_unavailable("every serving player has an injury history")
     app = create_app(cache=_cache(), log_writer=lambda entry: None)
     with TestClient(app) as client:
         r = client.get(f"/v1/players/{player_id}/valuation")
@@ -671,7 +682,7 @@ def test_prediction_log_writer_inserts_a_row() -> None:
             model = session.scalars(select(ModelVersion.model_version)).first()
             player = session.scalars(select(Player.id)).first()
             if model is None or player is None:
-                pytest.skip("No registered model or players (run `make db` and `make register`)")
+                _db_unavailable("No registered model or players (run `make db` and `make register`)")
             writer = PredictionLogWriter(lambda: Session(bind=conn, join_transaction_mode="create_savepoint"))
             writer({
                 "request_id": "test-fake-request", "model_version": model, "data_version": "fake", "player_id": player,
@@ -708,7 +719,7 @@ def test_runtime_refuses_to_serve_a_stale_calibration() -> None:
                               loader=lambda path, conformal: loaded.append(path) or object())
             state = runtime.state()
             if state.model_version is None:
-                pytest.skip("No active model (run `make register`)")
+                _db_unavailable("No active model (run `make register`)")
             assert any("calibrated on data an-older-data-version" in p for p in state.problems)
             session.close()
         finally:
