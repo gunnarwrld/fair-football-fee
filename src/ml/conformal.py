@@ -17,6 +17,7 @@ out-of-sample rows. Every row it reads is dated strictly before the prediction.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -115,7 +116,9 @@ class ConformalIntervals:
         levels = [float(lv) for lv in levels]
         quantiles = {str(lv): [conformal_quantile(scores[bins == b], lv) for b in range(n_bins)] for lv in levels}
         n_calib = [int((bins == b).sum()) for b in range(n_bins)]
-        return cls(levels, edges, quantiles, n_calib, recentered)
+        fitted = cls(levels, edges, quantiles, n_calib, recentered)
+        _raise_if_invalid(fitted.validate())
+        return fitted
 
     def bins(self, pred_ratio: np.ndarray) -> np.ndarray:
         return np.searchsorted(self.edges, np.asarray(pred_ratio, dtype=float), side="right")
@@ -126,9 +129,132 @@ class ConformalIntervals:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    def validate(self) -> list[str]:
+        """Problems that would make these intervals unusable (empty list = valid).
+
+        `conformal_quantile` still returns `inf` when the finite-sample rank exceeds `n`;
+        this check is what refuses that result at fit, load and registration time.
+        """
+        return _interval_problems(self.levels, self.edges, self.quantiles, self.n_calib)
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> ConformalIntervals:
-        return cls(**data)
+        try:
+            loaded = cls(**data)
+        except TypeError as exc:
+            raise ValueError(f"conformal intervals dict is incomplete: {exc}") from exc
+        _raise_if_invalid(loaded.validate())
+        return loaded
+
+    @classmethod
+    def from_serving_config(cls, data: dict[str, Any]) -> ConformalIntervals:
+        """Build from `conformal.json` or `model_versions.conformal_quantiles` and refuse a bad config."""
+        try:
+            loaded = cls(
+                levels=[float(lv) for lv in data["levels"]],
+                edges=list(data["bins"]["edges"]),
+                quantiles=dict(data["quantiles"]),
+                n_calib=[int(n) for n in data["n_calib"]],
+                recentered=bool(data.get("recentering", {}).get("enabled", False)),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"conformal config is missing or malformed: {exc}") from exc
+        _raise_if_invalid(loaded.validate())
+        return loaded
+
+
+def _raise_if_invalid(problems: list[str]) -> None:
+    if problems:
+        raise ValueError("invalid conformal intervals: " + "; ".join(problems))
+
+
+def _as_float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _interval_problems(
+    levels: Iterable[Any], edges: Iterable[Any], quantiles: Any, n_calib: Iterable[Any],
+) -> list[str]:
+    """Finite quantiles, strictly ascending edges, matching bin counts, nested coverage levels."""
+    problems: list[str] = []
+    edge_list = list(edges)
+    n_bins = len(edge_list) + 1
+    n_list = list(n_calib)
+
+    parsed_edges: list[float] = []
+    for i, edge in enumerate(edge_list):
+        number = _as_float(edge)
+        if number is None or not np.isfinite(number):
+            problems.append(f"bin edge {i} is {edge!r}; edges must be finite")
+        else:
+            parsed_edges.append(number)
+    if len(parsed_edges) == len(edge_list):
+        for i in range(len(parsed_edges) - 1):
+            if not parsed_edges[i] < parsed_edges[i + 1]:
+                problems.append(
+                    f"bin edges must be strictly ascending, got {parsed_edges[i]} then {parsed_edges[i + 1]}"
+                )
+
+    if len(n_list) != n_bins:
+        problems.append(f"n_calib has {len(n_list)} entries but there are {n_bins} bins (len(edges)+1)")
+
+    def n_for(bin_index: int) -> str:
+        if 0 <= bin_index < len(n_list):
+            return str(n_list[bin_index])
+        return "?"
+
+    if not isinstance(quantiles, dict):
+        problems.append(f"quantiles must be a dict keyed by level, got {type(quantiles).__name__}")
+        return problems
+
+    parsed_levels: list[float] = []
+    for lv in levels:
+        number = _as_float(lv)
+        if number is None or not np.isfinite(number):
+            problems.append(f"level {lv!r} is not a finite number")
+        else:
+            parsed_levels.append(number)
+
+    by_level: dict[float, list[Any]] = {}
+    for lv in parsed_levels:
+        key = str(lv)
+        qs = quantiles.get(key)
+        if qs is None:
+            problems.append(f"missing quantiles for level {lv}")
+            continue
+        if not isinstance(qs, list):
+            problems.append(f"quantiles for level {lv} must be a list, got {type(qs).__name__}")
+            continue
+        if len(qs) != n_bins:
+            problems.append(f"level {lv}: expected {n_bins} quantiles (one per bin), got {len(qs)}")
+        by_level[lv] = qs
+        for b, q in enumerate(qs):
+            n_txt = n_for(b)
+            if q is None:
+                problems.append(f"bin {b} level {lv} n={n_txt}: missing quantile")
+                continue
+            number = _as_float(q)
+            if number is None or not np.isfinite(number):
+                problems.append(f"bin {b} level {lv} n={n_txt}: quantile is {q} (must be finite)")
+            elif number < 0:
+                problems.append(f"bin {b} level {lv} n={n_txt}: quantile is {q} (must be >= 0)")
+
+    ordered = sorted(by_level)
+    for lo, hi in itertools.pairwise(ordered):
+        q_lo, q_hi = by_level[lo], by_level[hi]
+        for b in range(min(len(q_lo), len(q_hi), n_bins)):
+            lo_n, hi_n = _as_float(q_lo[b]), _as_float(q_hi[b])
+            if lo_n is None or hi_n is None or not np.isfinite(lo_n) or not np.isfinite(hi_n):
+                continue
+            if hi_n < lo_n:
+                problems.append(
+                    f"bin {b} n={n_for(b)}: level {hi} quantile {q_hi[b]} is below "
+                    f"level {lo} quantile {q_lo[b]}"
+                )
+    return problems
 
 
 def coverage_by(covered: np.ndarray, groups: Iterable[Any]) -> list[dict[str, Any]]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,105 @@ def test_conformal_intervals_round_trip_through_json() -> None:
     x = np.array([-0.9, 0.0, 0.9])
     assert np.array_equal(back.halfwidth(x, 0.9), ci.halfwidth(x, 0.9))
     assert sum(ci.n_calib) == 101 and len(ci.edges) == 3
+
+
+def _serving_conformal() -> dict[str, Any]:
+    return json.loads((ARTIFACT_DIR / "conformal.json").read_text(encoding="utf-8"))
+
+
+def test_fit_refuses_an_infinite_quantile_when_the_bin_is_too_small() -> None:
+    with pytest.raises(ValueError, match=r"bin 0 level 0.95 n=10"):
+        ConformalIntervals.fit(np.zeros(10), np.linspace(0.0, 1.0, 10), levels=[0.95])
+
+
+def test_committed_conformal_artifact_passes_validation() -> None:
+    loaded = ConformalIntervals.from_serving_config(_serving_conformal())
+    assert loaded.validate() == []
+    assert loaded.n_calib == [275, 275, 275, 276]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "match"),
+    [
+        (lambda d: d["quantiles"]["0.8"].__setitem__(0, float("inf")), r"bin 0 level 0.8 n=275: quantile is inf"),
+        (lambda d: d["quantiles"]["0.9"].__setitem__(2, float("nan")), r"bin 2 level 0.9 n=275: quantile is nan"),
+        (lambda d: d["quantiles"]["0.8"].__setitem__(1, None), r"bin 1 level 0.8 n=275: missing quantile"),
+        (lambda d: d["quantiles"]["0.8"].__setitem__(3, -0.1), r"bin 3 level 0.8 n=276: quantile is -0.1"),
+        (lambda d: d["quantiles"].pop("0.9"), r"missing quantiles for level 0.9"),
+        (lambda d: d.__setitem__("n_calib", [275, 275, 275]), r"n_calib has 3 entries but there are 4 bins"),
+        (lambda d: d["bins"].__setitem__("edges", [0.6, 0.1, -0.5]), r"bin edges must be strictly ascending"),
+        (lambda d: d["quantiles"].__setitem__("0.9", [0.1, 0.1, 0.1, 0.1]), r"level 0.9 quantile 0.1 is below"),
+    ],
+)
+def test_serving_config_refuses_invalid_quantiles(mutate: Any, match: str) -> None:
+    serving = _serving_conformal()
+    mutate(serving)
+    with pytest.raises(ValueError, match=match):
+        ConformalIntervals.from_serving_config(serving)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda d: d["quantiles"]["0.8"].__setitem__(0, float("inf")),
+        lambda d: d["quantiles"]["0.9"].__setitem__(2, float("nan")),
+        lambda d: d["quantiles"]["0.8"].__setitem__(1, None),
+        lambda d: d["quantiles"]["0.8"].__setitem__(3, -0.1),
+        lambda d: d["quantiles"].pop("0.9"),
+        lambda d: d.__setitem__("n_calib", d["n_calib"][:-1]),
+        lambda d: d.__setitem__("edges", [0.5, -0.5, 0.0]),
+        lambda d: d["quantiles"].__setitem__("0.9", [0.0, 0.0, 0.0, 0.0]),
+    ],
+)
+def test_from_dict_refuses_invalid_quantiles(mutate: Any) -> None:
+    fitted = ConformalIntervals.fit(
+        np.linspace(-1, 1, 101), np.linspace(-2, 2, 101), levels=[0.8, 0.9], n_bins=4,
+    )
+    payload = fitted.to_dict()
+    mutate(payload)
+    with pytest.raises(ValueError, match=r"invalid conformal intervals"):
+        ConformalIntervals.from_dict(payload)
+
+
+def test_predictor_refuses_non_finite_serving_quantiles() -> None:
+    from src.ml.predictor import Predictor
+
+    bad = _serving_conformal()
+    bad["quantiles"]["0.8"][0] = float("inf")
+    with pytest.raises(ValueError, match=r"bin 0 level 0.8 n=275"):
+        Predictor(object(), [], {}, bad)
+
+
+def _registry_artifacts(tmp_path: Path) -> tuple[Path, Path]:
+    dest = tmp_path / "artifacts" / "v1.0.0"
+    dest.mkdir(parents=True)
+    for name in ("metadata.json", "features.json", "metrics.json", "phase4_metrics.json", "conformal.json"):
+        shutil.copy(ARTIFACT_DIR / name, dest / name)
+    (dest / "model.ubj").write_bytes(b"fake-model")
+    manifest = tmp_path / "MANIFEST.json"
+    manifest.write_text(json.dumps({"data_version": _serving_conformal()["data_version"]}), encoding="utf-8")
+    return tmp_path / "artifacts", manifest
+
+
+def test_registry_record_accepts_the_committed_conformal_config(tmp_path: Path) -> None:
+    from src.ml.registry import registry_record
+
+    artifacts, manifest = _registry_artifacts(tmp_path)
+    rec = registry_record("v1.0.0", artifacts_dir=artifacts, manifest_path=manifest)
+    assert rec["conformal_quantiles"]["n_calib"] == [275, 275, 275, 276]
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), None, -1.0])
+def test_registry_record_refuses_invalid_conformal_quantiles(tmp_path: Path, bad: Any) -> None:
+    from src.ml.registry import registry_record
+
+    artifacts, manifest = _registry_artifacts(tmp_path)
+    path = artifacts / "v1.0.0" / "conformal.json"
+    conformal = json.loads(path.read_text(encoding="utf-8"))
+    conformal["quantiles"]["0.8"][0] = bad
+    path.write_text(json.dumps(conformal), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"bin 0 level 0.8 n=275"):
+        registry_record("v1.0.0", artifacts_dir=artifacts, manifest_path=manifest)
 
 
 def test_batch_table_splits_on_gaps_longer_than_two_weeks() -> None:
