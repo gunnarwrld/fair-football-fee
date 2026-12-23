@@ -6,9 +6,11 @@ then inserts one obviously fake player and a serving-feature row whose `data_ver
 tiny stand-in with the same feature list; tests that need the real player and the real model
 stay marked `data` and do not run here.
 
-It writes only to an isolated target: the database name must end in `_test` and
-`ARTIFACTS_DIR` must point outside the repository's `artifacts/`, so running it locally can't
-replace the serving model or rows.
+It writes only to an isolated target: the database the connection actually uses must be named
+`*_test` (checked with `current_database()` on the one session that does every write), and
+`ARTIFACTS_DIR`, its version directory and the model file, resolved the way the writer opens them,
+must lie outside the repository's `artifacts/`, so running it locally can't replace the serving
+model or rows.
 
     ARTIFACTS_DIR=/tmp/fff-ci-artifacts DATABASE_URL=...<db>_test python scripts/seed_ci_db.py
 """
@@ -23,6 +25,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
@@ -57,19 +60,32 @@ CI_FEATURES: dict[str, Any] = {
 }
 
 
+# Connection options that can choose a different database than the URL path names
+DATABASE_OVERRIDE_OPTIONS = {"dbname", "database", "service"}
+
+
+def database_name_problem(database: str) -> str | None:
+    if database.endswith("_test"):
+        return None
+    return f"database {database!r} is not a test database (its name must end in '_test')"
+
+
 def isolation_problems(database_url: str, artifacts_dir: Path) -> list[str]:
     """Reasons this target is not an isolated test database and artifact directory (empty = isolated)."""
     problems: list[str] = []
-    database = make_url(database_url).database or ""
-    if not database.endswith("_test"):
-        problems.append(f"database {database!r} is not a test database (its name must end in '_test')")
+    url = make_url(database_url)
+    if problem := database_name_problem(url.database or ""):
+        problems.append(problem)
+    overrides = sorted(name for name in url.query if name.lower() in DATABASE_OVERRIDE_OPTIONS)
+    if overrides:
+        problems.append(f"DATABASE_URL sets {', '.join(overrides)}, which can connect to another database than its path")
+    # Resolve as the writer opens them: relative to the working directory, following symlinks
     serving_artifacts = (PROJECT_ROOT / "artifacts").resolve()
-    target = artifacts_dir if artifacts_dir.is_absolute() else PROJECT_ROOT / artifacts_dir
-    target = target.resolve()
-    if target == serving_artifacts or serving_artifacts in target.parents:
-        problems.append(
-            f"ARTIFACTS_DIR {artifacts_dir} is the repository's artifacts/; point it at a copy elsewhere"
-        )
+    version_dir = artifacts_dir / MODEL_VERSION
+    for path in (artifacts_dir, version_dir, version_dir / "model.ubj"):
+        target = path.resolve()
+        if target == serving_artifacts or serving_artifacts in target.parents:
+            problems.append(f"{path} resolves into the repository's artifacts/; point ARTIFACTS_DIR at a copy elsewhere")
     return problems
 
 
@@ -140,10 +156,13 @@ def main() -> None:
     if missing or extra:
         raise SystemExit(f"CI fixture features do not match features.json: missing={missing} extra={extra}")
 
-    ensure_loadable_model(artifact_dir)
-    registered = register_model(MODEL_VERSION, activate=True)
     session = SessionLocal()
     try:
+        # The same session (one connection, one transaction) does every write below
+        if problem := database_name_problem(session.scalar(text("SELECT current_database()")) or ""):
+            raise SystemExit(f"refusing to seed: on the actual connection, {problem}")
+        ensure_loadable_model(artifact_dir)
+        registered = register_model(MODEL_VERSION, activate=True, session=session)
         seed_player(session, conformal["data_version"], {name: CI_FEATURES[name] for name in spec["features"]})
         session.commit()
     except Exception:

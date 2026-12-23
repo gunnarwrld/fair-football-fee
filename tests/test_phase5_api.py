@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -623,8 +624,9 @@ def _seed_module() -> Any:
     return module
 
 
-def test_seed_ci_db_requires_an_isolated_database_and_artifact_dir(tmp_path: Path) -> None:
+def test_seed_ci_db_requires_an_isolated_database_and_artifact_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seed = _seed_module()
+    monkeypatch.chdir(seed.PROJECT_ROOT)
     test_url = "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test"
     serving_url = "postgresql+psycopg://u:p@localhost:5433/fair_football_fee"
     assert seed.isolation_problems(test_url, tmp_path / "artifacts") == []
@@ -644,6 +646,62 @@ def test_seed_ci_db_refuses_before_writing_anything(monkeypatch: pytest.MonkeyPa
     with pytest.raises(SystemExit, match="refusing to seed"):
         seed.main()
     assert writes == []
+
+
+def test_seed_ci_db_checks_the_database_the_connection_really_uses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = _seed_module()
+    # The psycopg dialect lets a `dbname` query option replace the database named in the path
+    override = "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test?dbname=fair_football_fee"
+    assert any("dbname" in p for p in seed.isolation_problems(override, tmp_path / "artifacts"))
+    assert any("service" in p for p in seed.isolation_problems(
+        "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test?service=prod", tmp_path / "artifacts"))
+
+    class ServingSession:
+        def scalar(self, statement: Any) -> str:
+            assert "current_database()" in str(statement)
+            return "fair_football_fee"
+
+        def rollback(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    writes: list[str] = []
+    monkeypatch.setattr(seed, "ensure_loadable_model", lambda artifact_dir: writes.append("model"))
+    monkeypatch.setattr(seed, "register_model", lambda *a, **k: writes.append("register"))
+    monkeypatch.setattr(seed, "seed_player", lambda *a, **k: writes.append("player"))
+    monkeypatch.setattr(seed, "SessionLocal", ServingSession)
+    monkeypatch.setattr(seed.settings, "database_url", "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test")
+    copy = tmp_path / "artifacts"
+    shutil.copytree(seed.PROJECT_ROOT / "artifacts" / seed.MODEL_VERSION, copy / seed.MODEL_VERSION,
+                    ignore=shutil.ignore_patterns("*.ubj", "*.parquet"))
+    monkeypatch.setattr(seed.settings, "artifacts_dir", copy)
+    with pytest.raises(SystemExit, match="actual connection, database 'fair_football_fee'"):
+        seed.main()
+    assert writes == []
+
+
+def test_seed_ci_db_checks_the_final_artifact_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = _seed_module()
+    test_url = "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test"
+    serving_version = seed.PROJECT_ROOT / "artifacts" / seed.MODEL_VERSION
+    # Relative paths are opened from the working directory, not from the repository root
+    monkeypatch.chdir(seed.PROJECT_ROOT / "scripts")
+    assert any("artifacts/" in p for p in seed.isolation_problems(test_url, Path("../artifacts")))
+    # A copy whose version directory, or model file, links back into the repository's artifacts/
+    linked_dir = tmp_path / "linked_dir"
+    linked_dir.mkdir()
+    linked_model = tmp_path / "linked_model" / seed.MODEL_VERSION
+    linked_model.mkdir(parents=True)
+    try:
+        (linked_dir / seed.MODEL_VERSION).symlink_to(serving_version, target_is_directory=True)
+        (linked_model / "model.ubj").symlink_to(serving_version / "model.ubj")
+    except OSError as exc:  # Windows without the symlink privilege
+        pytest.skip(f"cannot create symlinks here: {exc}")
+    assert any(seed.MODEL_VERSION in p and "artifacts/" in p for p in seed.isolation_problems(test_url, linked_dir))
+    assert any("model.ubj" in p and "artifacts/" in p for p in seed.isolation_problems(test_url, linked_model.parent))
+    assert seed.isolation_problems(test_url, tmp_path / "plain") == []
 
 
 # ----------------------------------------------------------------------------- real database
