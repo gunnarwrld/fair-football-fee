@@ -211,7 +211,10 @@ def test_register_model_leaves_exactly_one_active_version() -> None:
             pytest.fail(reason)
         pytest.skip(reason)
 
-    if not (ARTIFACT_DIR / "model.ubj").exists() or not (ARTIFACT_DIR / "conformal.json").exists():
+    from src.config import settings
+
+    registered_dir = settings.artifacts_dir / ARTIFACT_DIR.name
+    if not (registered_dir / "model.ubj").exists() or not (registered_dir / "conformal.json").exists():
         unavailable("Model artifacts not present on clean clone")
     from datetime import UTC, datetime
 

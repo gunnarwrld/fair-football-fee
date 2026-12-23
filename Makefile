@@ -24,7 +24,7 @@ help:
 	@echo "loadtest     k6 against the API container, with and without Redis -> reports/phase7_load_test.md"
 	@echo "constraints  re-pin constraints.txt to the versions installed in .venv"
 	@echo "schema-check alembic check: the models and the migrations describe the same schema"
-	@echo "seed-ci-db   register v1.0.0 and insert the CI fixture player (needs a migrated database)"
+	@echo "seed-ci-db   register v1.0.0 and insert the CI fixture player (needs a migrated *_test database and ARTIFACTS_DIR outside artifacts/)"
 	@echo "test / lint  full pytest suite / ruff"
 	@echo "test-db      pytest tests marked db (fails in CI when CI_REQUIRE_DB=1 and the DB is missing)"
 

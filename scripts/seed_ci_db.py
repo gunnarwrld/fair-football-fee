@@ -6,7 +6,11 @@ then inserts one obviously fake player and a serving-feature row whose `data_ver
 tiny stand-in with the same feature list; tests that need the real player and the real model
 stay marked `data` and do not run here.
 
-    python scripts/seed_ci_db.py
+It writes only to an isolated target: the database name must end in `_test` and
+`ARTIFACTS_DIR` must point outside the repository's `artifacts/`, so running it locally can't
+replace the serving model or rows.
+
+    ARTIFACTS_DIR=/tmp/fff-ci-artifacts DATABASE_URL=...<db>_test python scripts/seed_ci_db.py
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +55,22 @@ CI_FEATURES: dict[str, Any] = {
     "minutes_trend_12m_vs_prev12m": 400.0, "injury_days_12m": None, "injury_days_24m": None, "injury_count_12m": None,
     "injury_count_24m": None, "is_currently_injured_at_t": None, "days_since_last_injury_end_capped": None,
 }
+
+
+def isolation_problems(database_url: str, artifacts_dir: Path) -> list[str]:
+    """Reasons this target is not an isolated test database and artifact directory (empty = isolated)."""
+    problems: list[str] = []
+    database = make_url(database_url).database or ""
+    if not database.endswith("_test"):
+        problems.append(f"database {database!r} is not a test database (its name must end in '_test')")
+    serving_artifacts = (PROJECT_ROOT / "artifacts").resolve()
+    target = artifacts_dir if artifacts_dir.is_absolute() else PROJECT_ROOT / artifacts_dir
+    target = target.resolve()
+    if target == serving_artifacts or serving_artifacts in target.parents:
+        problems.append(
+            f"ARTIFACTS_DIR {artifacts_dir} is the repository's artifacts/; point it at a copy elsewhere"
+        )
+    return problems
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -108,6 +129,9 @@ def seed_player(session: Session, data_version: str, features: dict[str, Any]) -
 
 
 def main() -> None:
+    problems = isolation_problems(settings.database_url, settings.artifacts_dir)
+    if problems:
+        raise SystemExit("refusing to seed: " + "; ".join(problems))
     artifact_dir = settings.artifacts_dir / MODEL_VERSION
     spec = _read(artifact_dir / "features.json")
     conformal = _read(artifact_dir / "conformal.json")

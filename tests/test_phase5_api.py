@@ -595,6 +595,57 @@ def test_serving_imports_nothing_outside_the_core_dependencies(fake_predictor: P
     assert not set(json.loads(run.stdout)) & {"lightgbm", "optuna", "shap", "matplotlib", "httpx", "pytest", "fakeredis"}
 
 
+# ----------------------------------------------------------------------------- CI database job
+
+def test_ci_steps_that_pipe_into_tee_fail_when_the_command_fails() -> None:
+    """GitHub's default Linux shell is `bash -e` without pipefail, so `cmd | tee` takes tee's status."""
+    import yaml
+
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    piped = [
+        step for job in workflow["jobs"].values() for step in job.get("steps", [])
+        if "| tee" in str(step.get("run", ""))
+    ]
+    assert piped, "expected the db step to pipe its output into tee"
+    for step in piped:
+        shell = step.get("shell") or workflow.get("defaults", {}).get("run", {}).get("shell")
+        assert shell == "bash" or "pipefail" in str(step["run"]), f"step {step.get('name')!r} loses the exit status"
+
+
+def _seed_module() -> Any:
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "seed_ci_db.py"
+    spec = importlib.util.spec_from_file_location("seed_ci_db_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_seed_ci_db_requires_an_isolated_database_and_artifact_dir(tmp_path: Path) -> None:
+    seed = _seed_module()
+    test_url = "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test"
+    serving_url = "postgresql+psycopg://u:p@localhost:5433/fair_football_fee"
+    assert seed.isolation_problems(test_url, tmp_path / "artifacts") == []
+    assert any("not a test database" in p for p in seed.isolation_problems(serving_url, tmp_path))
+    assert any("artifacts/" in p for p in seed.isolation_problems(test_url, Path("artifacts")))
+    assert any("artifacts/" in p for p in seed.isolation_problems(test_url, seed.PROJECT_ROOT / "artifacts"))
+
+
+def test_seed_ci_db_refuses_before_writing_anything(monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = _seed_module()
+    writes: list[str] = []
+    monkeypatch.setattr(seed, "ensure_loadable_model", lambda artifact_dir: writes.append("model"))
+    monkeypatch.setattr(seed, "register_model", lambda *a, **k: writes.append("register"))
+    monkeypatch.setattr(seed, "SessionLocal", lambda: writes.append("session"))
+    monkeypatch.setattr(seed.settings, "database_url", "postgresql+psycopg://u:p@localhost:5433/fair_football_fee")
+    monkeypatch.setattr(seed.settings, "artifacts_dir", Path("artifacts"))
+    with pytest.raises(SystemExit, match="refusing to seed"):
+        seed.main()
+    assert writes == []
+
+
 # ----------------------------------------------------------------------------- real database
 
 def _db_unavailable(reason: str) -> None:
@@ -649,7 +700,9 @@ def test_real_api_matches_the_offline_phase4_estimate() -> None:
 def test_real_api_values_a_player_without_injury_history() -> None:
     from sqlalchemy import text
 
-    if not (ARTIFACT_DIR / "model.ubj").exists():
+    from src.config import settings
+
+    if not (settings.artifacts_dir / ARTIFACT_DIR.name / "model.ubj").exists():
         _db_unavailable("Model artifacts not present on clean clone")
     engine = _db_engine()
     with engine.connect() as conn:
