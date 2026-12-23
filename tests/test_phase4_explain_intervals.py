@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -205,8 +206,16 @@ def test_registry_record_is_built_from_artifacts() -> None:
 
 @pytest.mark.db
 def test_register_model_leaves_exactly_one_active_version() -> None:
-    if not (ARTIFACT_DIR / "model.ubj").exists() or not (ARTIFACT_DIR / "conformal.json").exists():
-        pytest.skip("Model artifacts not present on clean clone")
+    def unavailable(reason: str) -> None:
+        if os.environ.get("CI_REQUIRE_DB") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
+
+    from src.config import settings
+
+    registered_dir = settings.artifacts_dir / ARTIFACT_DIR.name
+    if not (registered_dir / "model.ubj").exists() or not (registered_dir / "conformal.json").exists():
+        unavailable("Model artifacts not present on clean clone")
     from datetime import UTC, datetime
 
     from sqlalchemy import create_engine, inspect, select
@@ -221,9 +230,9 @@ def test_register_model_leaves_exactly_one_active_version() -> None:
     try:
         migrated = inspect(engine).has_table("model_versions")
     except OperationalError:
-        pytest.skip("Postgres not reachable (run `make db`)")
+        unavailable("Postgres not reachable (run `make db`)")
     if not migrated:
-        pytest.skip("Schema not migrated (run `make db`)")
+        unavailable("Schema not migrated (run `make db`)")
     # Everything happens inside one outer transaction that is rolled back, so the database is untouched
     with engine.connect() as conn:
         trans = conn.begin()

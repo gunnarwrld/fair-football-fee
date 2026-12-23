@@ -1,7 +1,7 @@
 # fair-football-fee — common commands (macOS/Linux). Uses the project virtualenv.
 PY ?= .venv/bin/python
 
-.PHONY: api web web-check api-types up down loadtest constraints schema-check doctor help db-up db-down migrate load-db db ingest clean-data features pipeline test test-unit lint train train-retune report calibrate register
+.PHONY: api web web-check api-types up down loadtest constraints schema-check doctor help db-up db-down migrate load-db db ingest clean-data features pipeline test test-unit test-db seed-ci-db lint train train-retune report calibrate register
 
 doctor:
 	@$(PY) -c "import xgboost, lightgbm; print('xgboost', xgboost.__version__, '| lightgbm', lightgbm.__version__, '| native libs OK')" \
@@ -24,7 +24,9 @@ help:
 	@echo "loadtest     k6 against the API container, with and without Redis -> reports/phase7_load_test.md"
 	@echo "constraints  re-pin constraints.txt to the versions installed in .venv"
 	@echo "schema-check alembic check: the models and the migrations describe the same schema"
+	@echo "seed-ci-db   register v1.0.0 and insert the CI fixture player (needs a migrated *_test database and ARTIFACTS_DIR outside artifacts/)"
 	@echo "test / lint  full pytest suite / ruff"
+	@echo "test-db      pytest tests marked db (fails in CI when CI_REQUIRE_DB=1 and the DB is missing)"
 
 db-up:
 	@docker info >/dev/null 2>&1 || { echo "Docker isn't running. Start Docker Desktop (open -a Docker), wait for it, then retry."; exit 1; }
@@ -108,6 +110,12 @@ test:
 
 test-unit:
 	$(PY) -m pytest -q -m "not data and not db"
+
+seed-ci-db:
+	$(PY) scripts/seed_ci_db.py
+
+test-db:
+	$(PY) -m pytest -q -m db -rs
 
 lint:
 	$(PY) -m ruff check src tests migrations scripts

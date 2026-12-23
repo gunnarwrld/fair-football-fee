@@ -1,13 +1,16 @@
 """Phase 5: what-if math, Redis cache-aside and rate limiting, and the `/v1` API contract.
 
 Unit tests use fakeredis, an in-memory repository and a tiny XGBoost model trained on obviously
-fake players. Tests marked `data` check the what-if math against the real serving rows; tests
-marked `db` run the real app against the local Postgres inside rolled-back transactions.
+fake players. Tests marked `data` check the what-if math against the real serving rows and the
+offline Phase 4 estimate for a real player; tests marked `db` run the real app against Postgres
+(the CI fixture player, or the local database from `make db`) inside rolled-back transactions.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -593,7 +596,122 @@ def test_serving_imports_nothing_outside_the_core_dependencies(fake_predictor: P
     assert not set(json.loads(run.stdout)) & {"lightgbm", "optuna", "shap", "matplotlib", "httpx", "pytest", "fakeredis"}
 
 
+# ----------------------------------------------------------------------------- CI database job
+
+def test_ci_steps_that_pipe_into_tee_fail_when_the_command_fails() -> None:
+    """GitHub's default Linux shell is `bash -e` without pipefail, so `cmd | tee` takes tee's status."""
+    import yaml
+
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    piped = [
+        step for job in workflow["jobs"].values() for step in job.get("steps", [])
+        if "| tee" in str(step.get("run", ""))
+    ]
+    assert piped, "expected the db step to pipe its output into tee"
+    for step in piped:
+        shell = step.get("shell") or workflow.get("defaults", {}).get("run", {}).get("shell")
+        assert shell == "bash" or "pipefail" in str(step["run"]), f"step {step.get('name')!r} loses the exit status"
+
+
+def _seed_module() -> Any:
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "seed_ci_db.py"
+    spec = importlib.util.spec_from_file_location("seed_ci_db_under_test", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_seed_ci_db_requires_an_isolated_database_and_artifact_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = _seed_module()
+    monkeypatch.chdir(seed.PROJECT_ROOT)
+    test_url = "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test"
+    serving_url = "postgresql+psycopg://u:p@localhost:5433/fair_football_fee"
+    assert seed.isolation_problems(test_url, tmp_path / "artifacts") == []
+    assert any("not a test database" in p for p in seed.isolation_problems(serving_url, tmp_path))
+    assert any("artifacts/" in p for p in seed.isolation_problems(test_url, Path("artifacts")))
+    assert any("artifacts/" in p for p in seed.isolation_problems(test_url, seed.PROJECT_ROOT / "artifacts"))
+
+
+def test_seed_ci_db_refuses_before_writing_anything(monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = _seed_module()
+    writes: list[str] = []
+    monkeypatch.setattr(seed, "ensure_loadable_model", lambda artifact_dir: writes.append("model"))
+    monkeypatch.setattr(seed, "register_model", lambda *a, **k: writes.append("register"))
+    monkeypatch.setattr(seed, "SessionLocal", lambda: writes.append("session"))
+    monkeypatch.setattr(seed.settings, "database_url", "postgresql+psycopg://u:p@localhost:5433/fair_football_fee")
+    monkeypatch.setattr(seed.settings, "artifacts_dir", Path("artifacts"))
+    with pytest.raises(SystemExit, match="refusing to seed"):
+        seed.main()
+    assert writes == []
+
+
+def test_seed_ci_db_checks_the_database_the_connection_really_uses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = _seed_module()
+    # The psycopg dialect lets a `dbname` query option replace the database named in the path
+    override = "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test?dbname=fair_football_fee"
+    assert any("dbname" in p for p in seed.isolation_problems(override, tmp_path / "artifacts"))
+    assert any("service" in p for p in seed.isolation_problems(
+        "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test?service=prod", tmp_path / "artifacts"))
+
+    class ServingSession:
+        def scalar(self, statement: Any) -> str:
+            assert "current_database()" in str(statement)
+            return "fair_football_fee"
+
+        def rollback(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    writes: list[str] = []
+    monkeypatch.setattr(seed, "ensure_loadable_model", lambda artifact_dir: writes.append("model"))
+    monkeypatch.setattr(seed, "register_model", lambda *a, **k: writes.append("register"))
+    monkeypatch.setattr(seed, "seed_player", lambda *a, **k: writes.append("player"))
+    monkeypatch.setattr(seed, "SessionLocal", ServingSession)
+    monkeypatch.setattr(seed.settings, "database_url", "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test")
+    copy = tmp_path / "artifacts"
+    shutil.copytree(seed.PROJECT_ROOT / "artifacts" / seed.MODEL_VERSION, copy / seed.MODEL_VERSION,
+                    ignore=shutil.ignore_patterns("*.ubj", "*.parquet"))
+    monkeypatch.setattr(seed.settings, "artifacts_dir", copy)
+    with pytest.raises(SystemExit, match="actual connection, database 'fair_football_fee'"):
+        seed.main()
+    assert writes == []
+
+
+def test_seed_ci_db_checks_the_final_artifact_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seed = _seed_module()
+    test_url = "postgresql+psycopg://u:p@localhost:5432/fair_football_fee_test"
+    serving_version = seed.PROJECT_ROOT / "artifacts" / seed.MODEL_VERSION
+    # Relative paths are opened from the working directory, not from the repository root
+    monkeypatch.chdir(seed.PROJECT_ROOT / "scripts")
+    assert any("artifacts/" in p for p in seed.isolation_problems(test_url, Path("../artifacts")))
+    # A copy whose version directory, or model file, links back into the repository's artifacts/
+    linked_dir = tmp_path / "linked_dir"
+    linked_dir.mkdir()
+    linked_model = tmp_path / "linked_model" / seed.MODEL_VERSION
+    linked_model.mkdir(parents=True)
+    try:
+        (linked_dir / seed.MODEL_VERSION).symlink_to(serving_version, target_is_directory=True)
+        (linked_model / "model.ubj").symlink_to(serving_version / "model.ubj")
+    except OSError as exc:  # Windows without the symlink privilege
+        pytest.skip(f"cannot create symlinks here: {exc}")
+    assert any(seed.MODEL_VERSION in p and "artifacts/" in p for p in seed.isolation_problems(test_url, linked_dir))
+    assert any("model.ubj" in p and "artifacts/" in p for p in seed.isolation_problems(test_url, linked_model.parent))
+    assert seed.isolation_problems(test_url, tmp_path / "plain") == []
+
+
 # ----------------------------------------------------------------------------- real database
+
+def _db_unavailable(reason: str) -> None:
+    """Skip locally when Postgres is missing; fail in CI so a skip cannot look like a pass."""
+    if os.environ.get("CI_REQUIRE_DB") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
 
 def _db_engine() -> Any:
     from sqlalchemy import create_engine, inspect
@@ -605,13 +723,13 @@ def _db_engine() -> Any:
     try:
         ready = inspect(engine).has_table("model_versions")
     except OperationalError:
-        pytest.skip("Postgres not reachable (run `make db`)")
+        _db_unavailable("Postgres not reachable (run `make db`)")
     if not ready:
-        pytest.skip("Schema not migrated (run `make db`)")
+        _db_unavailable("Schema not migrated (run `make db`)")
     return engine
 
 
-@pytest.mark.db
+@pytest.mark.data
 def test_real_api_matches_the_offline_phase4_estimate() -> None:
     if not (ARTIFACT_DIR / "phase4_metrics.json").exists() or not (ARTIFACT_DIR / "model.ubj").exists():
         pytest.skip("Model artifacts not present on clean clone")
@@ -626,9 +744,11 @@ def test_real_api_matches_the_offline_phase4_estimate() -> None:
             pytest.skip(f"serving state not ready: {health['problems']}")
         surname = example["full_name"].split()[-1]
         hits = client.get("/v1/players", params={"q": surname}).json()["results"]
-        hit = next(h for h in hits if h["full_name"] == example["full_name"])
-        assert hit["has_valuation"]
-        body = client.get(f"/v1/players/{hit['id']}/valuation").json()
+        match = next((h for h in hits if h["full_name"] == example["full_name"]), None)
+        if match is None:
+            pytest.skip("shap_example player is not in the serving database")
+        assert match["has_valuation"]
+        body = client.get(f"/v1/players/{match['id']}/valuation").json()
     assert body["estimate_eur"] == pytest.approx(expected, rel=1e-9)
     assert body["drivers"][0]["feature"] == example["top_drivers"][0]["feature"]
     assert len(logs) == 1
@@ -638,8 +758,10 @@ def test_real_api_matches_the_offline_phase4_estimate() -> None:
 def test_real_api_values_a_player_without_injury_history() -> None:
     from sqlalchemy import text
 
-    if not (ARTIFACT_DIR / "model.ubj").exists():
-        pytest.skip("Model artifacts not present on clean clone")
+    from src.config import settings
+
+    if not (settings.artifacts_dir / ARTIFACT_DIR.name / "model.ubj").exists():
+        _db_unavailable("Model artifacts not present on clean clone")
     engine = _db_engine()
     with engine.connect() as conn:
         player_id = conn.execute(text(
@@ -647,7 +769,7 @@ def test_real_api_values_a_player_without_injury_history() -> None:
         )).scalar()
     engine.dispose()
     if player_id is None:
-        pytest.skip("every serving player has an injury history")
+        _db_unavailable("every serving player has an injury history")
     app = create_app(cache=_cache(), log_writer=lambda entry: None)
     with TestClient(app) as client:
         r = client.get(f"/v1/players/{player_id}/valuation")
@@ -671,7 +793,7 @@ def test_prediction_log_writer_inserts_a_row() -> None:
             model = session.scalars(select(ModelVersion.model_version)).first()
             player = session.scalars(select(Player.id)).first()
             if model is None or player is None:
-                pytest.skip("No registered model or players (run `make db` and `make register`)")
+                _db_unavailable("No registered model or players (run `make db` and `make register`)")
             writer = PredictionLogWriter(lambda: Session(bind=conn, join_transaction_mode="create_savepoint"))
             writer({
                 "request_id": "test-fake-request", "model_version": model, "data_version": "fake", "player_id": player,
@@ -708,7 +830,7 @@ def test_runtime_refuses_to_serve_a_stale_calibration() -> None:
                               loader=lambda path, conformal: loaded.append(path) or object())
             state = runtime.state()
             if state.model_version is None:
-                pytest.skip("No active model (run `make register`)")
+                _db_unavailable("No active model (run `make register`)")
             assert any("calibrated on data an-older-data-version" in p for p in state.problems)
             session.close()
         finally:
