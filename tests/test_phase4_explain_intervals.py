@@ -105,6 +105,9 @@ def test_committed_conformal_artifact_passes_validation() -> None:
         (lambda d: d.__setitem__("n_calib", [275, 275, 275]), r"n_calib has 3 entries but there are 4 bins"),
         (lambda d: d["bins"].__setitem__("edges", [0.6, 0.1, -0.5]), r"bin edges must be strictly ascending"),
         (lambda d: d["quantiles"].__setitem__("0.9", [0.1, 0.1, 0.1, 0.1]), r"level 0.9 quantile 0.1 is below"),
+        (lambda d: (d.__setitem__("levels", [0.9]), d["quantiles"].pop("0.8")), r"display_level 0.8 is not one of the levels \[0.9\]"),
+        (lambda d: (d.__setitem__("levels", []), d.__setitem__("quantiles", {})), r"levels is empty"),
+        (lambda d: d.pop("display_level"), r"display_level None is missing"),
     ],
 )
 def test_serving_config_refuses_invalid_quantiles(mutate: Any, match: str) -> None:

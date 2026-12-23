@@ -159,7 +159,15 @@ class ConformalIntervals:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"conformal config is missing or malformed: {exc}") from exc
-        _raise_if_invalid(loaded.validate())
+        problems = loaded.validate()
+        if not loaded.levels:
+            problems.append("levels is empty; at least the display level is required")
+        display = _as_float(data.get("display_level"))
+        if display is None:
+            problems.append(f"display_level {data.get('display_level')!r} is missing or not a number")
+        elif display not in loaded.levels:
+            problems.append(f"display_level {display} is not one of the levels {loaded.levels}")
+        _raise_if_invalid(problems)
         return loaded
 
 

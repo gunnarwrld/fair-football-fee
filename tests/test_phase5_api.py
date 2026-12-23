@@ -491,6 +491,33 @@ def test_runtime_refuses_non_finite_or_negative_conformal_quantiles(monkeypatch:
     assert any("invalid conformal quantiles" in p and "bin 0 level 0.8 n=10" in p for p in state.problems)
 
 
+def test_runtime_is_not_ready_when_the_display_level_has_no_quantiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+
+    from src.api import runtime as runtime_mod
+    from src.api.runtime import Runtime
+
+    conformal = dict(FAKE_CONFORMAL)
+    conformal["levels"] = [0.9]
+    conformal["quantiles"] = {"0.9": list(FAKE_CONFORMAL["quantiles"]["0.9"])}
+    assert conformal["display_level"] == 0.8
+    row = SimpleNamespace(
+        model_version="v-test", model_type="xgboost_regressor", data_version="fake-data",
+        trained_at=datetime.now(UTC), artifact_path="nowhere/model.ubj", feature_list=MAIN_MODEL_FEATURES,
+        metrics={}, conformal_quantiles=conformal,
+    )
+
+    monkeypatch.setattr(runtime_mod, "active_model", lambda db: row)
+    monkeypatch.setattr(runtime_mod, "serving_data_versions", lambda db: ["fake-data"])
+    loaded: list[Path] = []
+    runtime = Runtime(lambda: nullcontext(object()), refresh_seconds=60,
+                      loader=lambda path, conf: loaded.append(path) or object())
+    state = runtime.state()
+    assert state.predictor is None and loaded == []
+    assert any("invalid conformal quantiles" in p and "display_level 0.8" in p for p in state.problems)
+
+
 def test_health_is_degraded_but_serving_when_redis_is_down(fake_predictor: Predictor) -> None:
     cache = _cache(_DeadRedis())
     app = create_app(runtime=FakeRuntime(_state(fake_predictor)), cache=cache,
