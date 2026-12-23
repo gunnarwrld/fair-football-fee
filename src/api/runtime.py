@@ -6,8 +6,8 @@ config. A model registered with `make register` is picked up within one refresh.
 both versions, so an answer from the previous model or data can't be served after a switch.
 
 Valuations are refused (HTTP 503) while the state has problems: no active model, more than one
-data version in the serving table, a missing artifact, or a recentering offset calibrated on
-different data than the serving rows (run `make calibrate && make register`).
+data version in the serving table, a missing artifact, invalid conformal quantiles, or a
+recentering offset calibrated on different data than the serving rows (run `make calibrate && make register`).
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from src.api.repository import active_model, serving_data_versions
+from src.ml.conformal import ConformalIntervals
 from src.ml.predictor import Predictor
 
 log = logging.getLogger(__name__)
@@ -97,7 +98,14 @@ class Runtime:
             )
 
         predictor = None
+        conformal_ok = False
         if model is not None:
+            try:
+                ConformalIntervals.from_serving_config(model["conformal"])
+                conformal_ok = True
+            except (ValueError, KeyError, TypeError) as exc:
+                problems.append(f"invalid conformal quantiles: {exc}")
+        if model is not None and conformal_ok:
             key = (model["model_version"], str(model["conformal"].get("created_at")))
             if previous is not None and previous.predictor is not None and key == self._predictor_key:
                 predictor = previous.predictor
@@ -107,7 +115,7 @@ class Runtime:
                     predictor = self.loader(artifact_dir, model["conformal"])
                     self._predictor_key = key
                     log.info("loaded model %s from %s", model["model_version"], artifact_dir)
-                except (OSError, ValueError, KeyError, RuntimeError) as exc:  # RuntimeError: native lib missing
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:  # RuntimeError: native lib missing
                     problems.append(f"cannot load model artifact from {artifact_dir}: {exc}")
         return ServingState(
             model_version=model["model_version"] if model else None,

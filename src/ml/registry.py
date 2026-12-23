@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from src.config import settings
 from src.db.models import ModelVersion
 from src.db.session import SessionLocal
+from src.ml.conformal import ConformalIntervals
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -39,6 +40,7 @@ def registry_record(version: str, artifacts_dir: Path | None = None, manifest_pa
             f"conformal.json was built on data {conformal['data_version']} but the current data is {current}: "
             "the recentering offset is stale, rerun `make calibrate`"
         )
+    ConformalIntervals.from_serving_config(conformal)
     if not (out_dir / "model.ubj").exists():
         raise FileNotFoundError(f"{out_dir / 'model.ubj'} missing; run `make train`")
 
