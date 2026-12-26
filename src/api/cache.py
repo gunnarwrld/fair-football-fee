@@ -89,11 +89,22 @@ class RedisCache:
 
         if owner:
             try:
+                # A previous owner may have filled the cache and released its lock
+                # between our first GET and SET NX. Reuse that result if it did.
+                try:
+                    cached = self.client.get(key)
+                except RedisError as exc:
+                    self.trip(exc)
+                    return compute(), CacheStatus.BYPASS
+                if cached is not None:
+                    return cached.decode(), CacheStatus.HIT
+
                 value = compute()
                 try:
                     self.client.set(key, value, ex=self.ttl_seconds)
                 except RedisError as exc:
                     self.trip(exc)
+                    return value, CacheStatus.BYPASS
                 return value, CacheStatus.MISS
             finally:
                 self._release(lock_key, token)
