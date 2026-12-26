@@ -1,32 +1,32 @@
 # Fair Football Fee
 
-Estimates a Premier League player's crowd-sourced market valuation (`market_value_eur`) at a date $t$ from point-in-time performance statistics, injury burden and club/league context, using only data dated before $t$. Each estimate comes with a prediction interval, the SHAP drivers behind it and what-if scenarios. The stack is an XGBoost model, a FastAPI service with a Redis cache and a Next.js UI, packaged as Docker images and checked by GitHub Actions.
+Fair Football Fee estimates a Premier League player's market value at a date *t* from playing record, injury burden and club context, using only data dated before *t*, and shows each estimate with a prediction interval, its drivers and what-if scenarios. The target, `market_value_eur`, is **Transfermarkt's crowd-sourced valuation, not a negotiated transfer fee**. It is a portfolio example of point-in-time features, honest evaluation and a model served behind a cached API.
 
 <p align="center">
-  <img src="docs/img/player.png" alt="A player's valuation page: the model's estimate next to the Transfermarkt value, the 80% and 90% prediction intervals, and the drivers behind the estimate" width="820" />
+  <img src="docs/img/player.png" width="820" alt="A player's valuation page: the model's estimate next to the Transfermarkt value, the 80% and 90% prediction intervals, and the drivers behind the estimate">
 </p>
 
-<p align="center">
-  <a href="https://github.com/gunnarwrld/fair-football-fee/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gunnarwrld/fair-football-fee/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
-</p>
+**Python · XGBoost · FastAPI · Redis · PostgreSQL · Next.js · Docker**
 
-> **Status:** v1.0.0. The data pipeline, model, intervals, API, UI, Docker images and load test are done, and the
-> project runs locally; there is no hosted demo.
+[![CI](https://github.com/gunnarwrld/fair-football-fee/actions/workflows/ci.yml/badge.svg)](https://github.com/gunnarwrld/fair-football-fee/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **Important Target Limitation**: The target variable (`market_value_eur`) is a **Transfermarkt crowd-sourced market valuation**, **not** an actual club-to-club negotiated transfer fee. Real transfer fees are heavily influenced by release clauses, buyer/seller financial leverage, amortization accounting, add-on clauses, and transfer-window urgency.
+> **Status:** v1.0.0. The pipeline, model, intervals, API, UI, Docker images and load test are built and run locally. There is no hosted demo, and a fresh clone needs the raw source files placed by hand (see Quick start).
 
 ## Highlights
 
-- **Honest evaluation.** Every feature is point-in-time, and tests check it: truncation invariance and train/serve parity. Splits are whole seasons, hyperparameters and model choices come from cross-validation inside the training years, and the 2025/26 test season was scored once. On that season the served estimate's median absolute error is 26.6%. Most of the gain over the best baseline (35.1%) comes from recentering on Transfermarkt's latest update round, which would help any model: the model alone scores 33.4%, statistically tied with Ridge ([model card](reports/model_card_v1.0.0.md)).
-- **Calibrated uncertainty.** Split-conformal intervals, one per quartile of predicted value, are calibrated on a held-out season. The 80% interval covered 77.0% of test valuations (95% CI 73.7–80.1%).
-- **Explanations a reader can check.** Exact TreeSHAP per prediction, shown as "× vs a typical player" factors that multiply back to the estimate.
-- **A service that slows down instead of failing.** In the latest [load test](reports/phase7_load_test.md) on a laptop, cached valuations had a p95 of 48.0 ms at 200 requests/s. With Redis stopped at the same load, the API served 78 of 260 requests/s, turned the rest away at once with 503 "busy", and returned no errors.
-- **Contracts checked in CI.** The OpenAPI schema is committed, and the UI's TypeScript types are generated from it. CI fails if either drifts from the code, if the migrations stop matching the models, or if the images stop building.
+- **No feature sees the future.** Features use only source rows dated before *t*; ongoing injuries are clipped at *t*. `test_truncation_invariance_on_synthetic_edge_cases` runs in CI; the real-snapshot and train/serve parity tests in `tests/test_leakage.py` need the local data.
+- **Honest evaluation.** Splits are whole July–June seasons, tuning uses cross-validation inside the training years, and the 2025/26 test season (1,288 valuations) is scored once per model version. The served estimate's median absolute percentage error is 26.6%, against 35.1% for the best baseline (Ridge). Most of that gap is the recentering on Transfermarkt's latest update round, which would apply to any model: the model alone scores 33.4%, statistically tied with Ridge. `test_saved_model_reproduces_reported_test_metrics` checks these numbers (local data). See the [model card](reports/model_card_v1.0.0.md) and [methodology](docs/methodology.md).
+- **Calibrated uncertainty.** Split-conformal intervals, one per quartile of predicted value, are calibrated on a held-out season. The 80% interval covered 77.0% of test valuations (95% CI 73.7%–80.1%). `test_split_conformal_reaches_nominal_coverage_on_exchangeable_data` covers the method.
+- **Explanations that add up.** Exact TreeSHAP effects vs a typical player multiply back to the estimate. `test_drivers_multiply_back_to_the_estimate` covers this.
+- **Consistent what-if scenarios.** Five inputs stay inside the training range; untouched counts keep their per-minute rate, and every dependent feature is recomputed with the pipeline's formulas. `test_minutes_alone_keep_every_per_minute_rate_and_shift_the_24_month_window` covers this.
 
 <p align="center">
-  <img src="docs/img/whatif.png" alt="The what-if panel for a squad player given about 1,000 more minutes: untouched counts keep their per-minute rate, every dependent feature is recomputed, and the estimate rises 31.5%" width="820" />
+  <img src="docs/img/whatif.png" width="820" alt="The what-if panel for a squad player given about 1,000 more minutes: untouched counts keep their per-minute rate, every dependent feature is recomputed, and the estimate rises 31.5%">
 </p>
+
+- **Slows down instead of failing.** A Redis error gives an uncached answer (`X-Cache: BYPASS`); past 16 concurrent requests per worker or 2 s waiting for a database connection, the API answers 503 `busy` with `Retry-After` at once. `test_dead_redis_bypasses_and_the_breaker_stops_trying_until_retry` and `test_past_the_concurrency_limit_requests_get_an_immediate_503` cover this. In the latest [load test](reports/phase7_load_test.md) on a laptop, cached valuations had a p95 of 48.0 ms at 200 requests/s; with Redis stopped, the API served 78 of 260 requests/s, refused the rest with 503 and returned no errors.
+- **Contracts checked in CI.** The OpenAPI schema is committed and the UI's TypeScript types are generated from it; CI fails if either drifts (`test_committed_openapi_contract_matches_the_app`), if migrations stop matching the models, or if the images stop building.
 
 ## Architecture
 
@@ -47,82 +47,53 @@ flowchart LR
     end
 ```
 
-- **The model is data, not code.** The API image holds code and serving libraries only. The active model version is read from `model_versions` every minute and loaded from the read-only `artifacts/` mount, so registering a new model needs no new image.
-- **The browser calls the API directly,** because the what-if rate limit is per client IP. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to its address, so uvicorn takes the client from `X-Forwarded-For` only when a trusted proxy sent it.
-- **Redis is an optimization, never a dependency.** Any Redis error degrades to an uncached answer (`X-Cache: BYPASS`), and a circuit breaker stops retrying for 30 s.
-- **Bounded work.** Each worker takes at most 16 requests at once and waits at most 2 s for a database connection. Past that, the API answers 503 "busy" with `Retry-After` straight away instead of letting a queue grow (health checks are never refused), and requests give their database connection back before the model runs.
+- **The model is data, not code.** The API reads the active version from `model_versions` every 60 s and loads it from the read-only `artifacts/` mount, so a new model needs no new image.
+- **The browser calls the API directly,** because the what-if rate limit is per client IP. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS`.
 
-The reasons behind every choice are in [`docs/PROJECT_LOG.md`](docs/PROJECT_LOG.md).
-
-## Scope
-
-The model covers **Premier League players with at least 450 tracked minutes in the prior 12 months**. This scope addresses a 2023 break in source coverage and keeps training, evaluation and serving on the same population. Liga Pro Ecuador was evaluated and dropped: the open data has almost no Ecuadorian match statistics, and its rows are a survivorship sample. See [`docs/phase2_1_population_findings.md`](docs/phase2_1_population_findings.md) for the evidence.
-
-## Tech stack
-- **Data & ML**: Python 3.12, DuckDB, PyArrow (Parquet Lakehouse), Pandas, Scikit-Learn, XGBoost, LightGBM, Optuna, TreeSHAP, Split Conformal Prediction
-- **Backend & Caching**: FastAPI, SQLAlchemy 2.0 + Alembic, PostgreSQL 16 (6 operational serving tables), Redis 7 (cache-aside with stampede lock and graceful fallback)
-- **Frontend**: Next.js 16 (App Router), React 19, Tailwind 4, SWR; TypeScript types generated from the API's OpenAPI schema
-- **Delivery**: Docker images for the API and the UI, Docker Compose, GitHub Actions CI, k6 load tests
-
-## Reports
-- [Phase 3 evaluation](reports/phase3_evaluation.md): baselines, tuned XGBoost, error slices, secondary experiments.
-- [Phase 4 explanations and intervals](reports/phase4_explain_intervals.md): TreeSHAP drivers, update-round recentering, conformal prediction intervals and their coverage.
-- [Model card for v1.0.0](reports/model_card_v1.0.0.md): intended use, data, performance, limitations.
-- [Phase 7 load test](reports/phase7_load_test.md): latency with and without Redis, and behaviour under overload.
-- Decision history and the reasons behind each choice: [`docs/PROJECT_LOG.md`](docs/PROJECT_LOG.md).
-
-## Data and licensing
-
-Raw data is downloaded at run time and is **not** committed. Sources, pinned versions, SHA-256 hashes and license notes are in [`docs/data_audit_report.md`](docs/data_audit_report.md):
-
-- [`dcaribou/transfermarkt-datasets`](https://github.com/dcaribou/transfermarkt-datasets) — CC0-1.0.
-- [`salimt/football-datasets`](https://github.com/salimt/football-datasets) — no license file, so all rights are reserved by default. Raw and derived files stay gitignored, and raw injury records are never exposed.
-
-The plan for phases and data is in [`docs/phase0_architecture_and_data_plan.md`](docs/phase0_architecture_and_data_plan.md).
+Endpoints, caching and load shedding: [serving](docs/serving.md). Reasons for each choice: [`docs/PROJECT_LOG.md`](docs/PROJECT_LOG.md).
 
 ## Quick start
 
-Needs Python 3.12, Docker Desktop, Node 20+ and, on macOS, `brew install libomp` (`make doctor` checks the native libraries and Docker).
+You need Python 3.12, Docker, Node 22.12+ or 24 (CI uses 24) and, on macOS, `brew install libomp`. The commands assume macOS or Linux; `make doctor` checks the native libraries and Docker.
+
+`make pipeline` downloads nothing: it checks each file in `data/raw/sources/` against the SHA-256 pins in `PINNED_SOURCES` (`src/data/pit_sql.py`) and stops if one is missing. Download each pinned URL to `data/raw/sources/<key>` first ([data sources](docs/methodology.md#data-and-licensing)).
 
 ```bash
 python3.12 -m venv .venv && .venv/bin/pip install -c constraints.txt -e ".[ml,dev]"
 npm --prefix frontend ci
-make pipeline    # download pinned sources → clean → point-in-time features
-make train       # Phase 3 model (reuses the committed tuning)
+make pipeline    # verify pinned sources → clean → point-in-time features
+make train       # Phase 3 model (reuses the committed tuning.json)
 make calibrate   # Phase 4 intervals, recentering, report + model card
-make db          # Postgres + Redis in Docker, migrations, serving tables
+make db          # Postgres (host port 5433) + Redis in Docker, migrations, serving tables
 make register    # mark the model active in model_versions
 make api         # http://localhost:8000/docs
 make web         # the UI on http://localhost:3000
 ```
 
-Or, after `make db` and `make register`, run the API and the UI as containers with `make up` (stop them with `make down`). `make loadtest` measures the API container with k6 and rewrites the load test report.
-
-The UI has player search, a valuation page (estimate vs the Transfermarkt value, its prediction interval and the SHAP drivers behind it) and a what-if panel.
-
-| Endpoint | What it returns |
-|---|---|
-| `GET /v1/players?q=haaland` | Players matching a name, with `has_valuation` |
-| `GET /v1/players/{id}/valuation` | Estimate, 80% and 90% intervals, Transfermarkt value, top SHAP drivers |
-| `POST /v1/valuations` | The same for a what-if scenario, plus the change vs today |
-| `GET /v1/model` | Active model, interval method, test metrics |
-| `GET /v1/health` | Database, Redis and model status |
-
-Valuations are cached in Redis (`X-Cache: HIT/MISS/BYPASS`); if Redis is down the API keeps answering, uncached. Errors use one shape, `{"detail": {"code", "message"}}`; a 503 with `"code": "busy"` and `Retry-After` means the API is at capacity.
+After `make db` and `make register`, `make up` runs the API and UI as containers on the same ports; `make down` stops them. `make loadtest` takes about 4 minutes and rewrites the load test report. After a data refresh or retrain, run `make calibrate`, then `make register`.
 
 ## Tests and CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request:
+GitHub Actions runs four jobs on every push to `main` and every pull request:
 
 | Job | What it checks |
 |---|---|
-| Python | `ruff`, Alembic migrations on an empty Postgres plus `alembic check`, and the unit tests (`make test-unit`) |
+| Python | `make lint` (ruff), Alembic migrations on an empty Postgres plus `alembic check`, and `make test-unit` |
 | API contract | `make api-types` regenerates `frontend/openapi.json` and the TypeScript types, which must match the committed ones |
 | Frontend | `make web-check`: type-check, lint, vitest, production build |
 | Docker | both images build; the API image loads XGBoost and starts without a database, reporting it instead of crashing |
 
-Run the same checks locally with `make lint`, `make test-unit` and `make web-check`. Tests that need the data lakehouse (`data`) or the loaded database (`db`) run locally with `make test`. CI and the API image install the exact library versions in `constraints.txt`, the ones the model was trained and tested with.
+`tests/` holds 93 pytest test functions (counted from `def test_`; two are parametrized). 16 are marked `data` and 5 `db`; they skip on a clean clone and run locally with `make test`. The other 72 run in CI. The frontend has 15 vitest tests. CI and the API image install the versions pinned in `constraints.txt`.
+
+## Limits
+
+- **Not a transfer fee.** Fees depend on release clauses, add-ons, contract length and negotiating leverage, none of which the model sees.
+- **Narrow scope.** Premier League players with at least 450 tracked minutes in the prior 12 months and a club confirmed by match data ([findings](docs/phase2_1_population_findings.md)).
+- **Weak spots** ([model card](reports/model_card_v1.0.0.md)): players aged 32+ are over-valued (MdAPE 62.3% before recentering); players under €5M have MdAPE 131.4%, and the 80% interval covers 53.0% of them.
+- **Outside data hosts.** The pinned files come from third-party hosts that may remove them. `salimt/football-datasets` has no license, so its files are never committed.
+- **Local only.** No hosted demo and no authentication; what-ifs are limited to 60 a minute per client IP.
+- **Machine-dependent load numbers.** They come from one laptop run and vary.
 
 ## License
 
-Code: MIT — see [LICENSE](LICENSE). Data keeps its own licenses (see above).
+Code: MIT, see [LICENSE](LICENSE). Data keeps its own licenses: `dcaribou/transfermarkt-datasets` is CC0-1.0; `salimt/football-datasets` has no license file, so all rights are reserved ([data audit](docs/data_audit_report.md)).
