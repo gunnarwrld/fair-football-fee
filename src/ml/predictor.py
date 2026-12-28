@@ -48,13 +48,7 @@ class Predictor:
         self.levels = levels
         self.conformal = conformal
         self.display_level = float(conformal["display_level"])
-        self.intervals = ConformalIntervals(
-            levels=[float(lv) for lv in conformal["levels"]],
-            edges=list(conformal["bins"]["edges"]),
-            quantiles=conformal["quantiles"],
-            n_calib=list(conformal["n_calib"]),
-            recentered=bool(conformal["recentering"]["enabled"]),
-        )
+        self.intervals = ConformalIntervals.from_serving_config(conformal)
         rec = conformal["recentering"]
         self.offset = float(rec["serving"]["offset"]) if rec["enabled"] else 0.0
 
