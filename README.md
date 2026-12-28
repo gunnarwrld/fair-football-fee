@@ -17,7 +17,7 @@ Fair Football Fee estimates a Premier League player's market value at a date *t*
 
 - **No feature sees the future.** Features use only source rows dated before *t*; ongoing injuries are clipped at *t*. `test_truncation_invariance_on_synthetic_edge_cases` runs in CI; the real-snapshot and train/serve parity tests in `tests/test_leakage.py` need the local data.
 - **Honest evaluation.** Splits are whole July–June seasons, tuning uses cross-validation inside the training years, and the 2025/26 test season (1,288 valuations) is scored once per model version. The served estimate's median absolute percentage error is 26.6%, against 35.1% for the best baseline (Ridge). Most of that gap is the recentering on Transfermarkt's latest update round, which would apply to any model: the model alone scores 33.4%, statistically tied with Ridge. `test_saved_model_reproduces_reported_test_metrics` checks these numbers (local data). See the [model card](reports/model_card_v1.0.0.md) and [methodology](docs/methodology.md).
-- **Calibrated uncertainty.** Split-conformal intervals, one per quartile of predicted value, are calibrated on a held-out season. The 80% interval covered 77.0% of test valuations (95% CI 73.7%–80.1%). `test_split_conformal_reaches_nominal_coverage_on_exchangeable_data` covers the method.
+- **Calibrated uncertainty.** Split-conformal intervals, one per quartile of predicted value, are calibrated on a held-out season. The 80% interval covered 77.0% of test valuations (95% CI 73.7%–80.1%). `test_split_conformal_reaches_nominal_coverage_on_exchangeable_data` covers the method. Infinite or missing interval bounds are refused at calibration, registration and load.
 - **Explanations that add up.** Exact TreeSHAP effects vs a typical player multiply back to the estimate. `test_drivers_multiply_back_to_the_estimate` covers this.
 - **Consistent what-if scenarios.** Five inputs stay inside the training range; untouched counts keep their per-minute rate, and every dependent feature is recomputed with the pipeline's formulas. `test_minutes_alone_keep_every_per_minute_rate_and_shift_the_24_month_window` covers this.
 
@@ -78,12 +78,12 @@ GitHub Actions runs four jobs on every push to `main` and every pull request:
 
 | Job | What it checks |
 |---|---|
-| Python | `make lint` (ruff), Alembic migrations on an empty Postgres plus `alembic check`, and `make test-unit` |
+| Python | `make lint` (ruff), Alembic migrations on an empty Postgres plus `alembic check`, `make test-unit`, and the database-backed tests against a seeded fixture player (`make seed-ci-db test-db`) |
 | API contract | `make api-types` regenerates `frontend/openapi.json` and the TypeScript types, which must match the committed ones |
 | Frontend | `make web-check`: type-check, lint, vitest, production build |
 | Docker | both images build; the API image loads XGBoost and starts without a database, reporting it instead of crashing |
 
-`tests/` holds 93 pytest test functions (counted from `def test_`; two are parametrized). 16 are marked `data` and 5 `db`; they skip on a clean clone and run locally with `make test`. The other 72 run in CI. The frontend has 15 vitest tests. CI and the API image install the versions pinned in `constraints.txt`.
+`tests/` holds 108 pytest test functions (counted from `def test_`). The 17 marked `data` need the local data lakehouse: they skip on a clean clone and run locally with `make test`. The other 91 run in CI, including the 5 marked `db`; locally those use the database from `make db`. The frontend has 15 vitest tests. CI and the API image install the versions pinned in `constraints.txt`.
 
 ## Limits
 
