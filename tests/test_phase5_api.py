@@ -464,6 +464,60 @@ def test_serving_problems_make_valuations_and_health_503(api: Any, fake_predicto
     assert health.status_code == 503 and health.json()["status"] == "unavailable"
 
 
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), -0.5])
+def test_runtime_refuses_non_finite_or_negative_conformal_quantiles(monkeypatch: pytest.MonkeyPatch, bad: float) -> None:
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+
+    from src.api import runtime as runtime_mod
+    from src.api.runtime import Runtime
+
+    conformal = dict(FAKE_CONFORMAL)
+    conformal["quantiles"] = {lv: list(qs) for lv, qs in FAKE_CONFORMAL["quantiles"].items()}
+    conformal["quantiles"]["0.8"][0] = bad
+    row = SimpleNamespace(
+        model_version="v-test", model_type="xgboost_regressor", data_version="fake-data",
+        trained_at=datetime.now(UTC), artifact_path="nowhere/model.ubj", feature_list=MAIN_MODEL_FEATURES,
+        metrics={}, conformal_quantiles=conformal,
+    )
+
+    monkeypatch.setattr(runtime_mod, "active_model", lambda db: row)
+    monkeypatch.setattr(runtime_mod, "serving_data_versions", lambda db: ["fake-data"])
+    loaded: list[Path] = []
+    runtime = Runtime(lambda: nullcontext(object()), refresh_seconds=60,
+                      loader=lambda path, conf: loaded.append(path) or object())
+    state = runtime.state()
+    assert state.predictor is None and loaded == []
+    assert any("invalid conformal quantiles" in p and "bin 0 level 0.8 n=10" in p for p in state.problems)
+
+
+def test_runtime_is_not_ready_when_the_display_level_has_no_quantiles(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+    from datetime import UTC, datetime
+
+    from src.api import runtime as runtime_mod
+    from src.api.runtime import Runtime
+
+    conformal = dict(FAKE_CONFORMAL)
+    conformal["levels"] = [0.9]
+    conformal["quantiles"] = {"0.9": list(FAKE_CONFORMAL["quantiles"]["0.9"])}
+    assert conformal["display_level"] == 0.8
+    row = SimpleNamespace(
+        model_version="v-test", model_type="xgboost_regressor", data_version="fake-data",
+        trained_at=datetime.now(UTC), artifact_path="nowhere/model.ubj", feature_list=MAIN_MODEL_FEATURES,
+        metrics={}, conformal_quantiles=conformal,
+    )
+
+    monkeypatch.setattr(runtime_mod, "active_model", lambda db: row)
+    monkeypatch.setattr(runtime_mod, "serving_data_versions", lambda db: ["fake-data"])
+    loaded: list[Path] = []
+    runtime = Runtime(lambda: nullcontext(object()), refresh_seconds=60,
+                      loader=lambda path, conf: loaded.append(path) or object())
+    state = runtime.state()
+    assert state.predictor is None and loaded == []
+    assert any("invalid conformal quantiles" in p and "display_level 0.8" in p for p in state.problems)
+
+
 def test_health_is_degraded_but_serving_when_redis_is_down(fake_predictor: Predictor) -> None:
     cache = _cache(_DeadRedis())
     app = create_app(runtime=FakeRuntime(_state(fake_predictor)), cache=cache,
@@ -710,6 +764,40 @@ def test_runtime_refuses_to_serve_a_stale_calibration() -> None:
             if state.model_version is None:
                 pytest.skip("No active model (run `make register`)")
             assert any("calibrated on data an-older-data-version" in p for p in state.problems)
+            session.close()
+        finally:
+            trans.rollback()
+    engine.dispose()
+
+
+@pytest.mark.db
+def test_runtime_refuses_to_serve_invalid_conformal_quantiles() -> None:
+    # Postgres JSONB stores a negative quantile; Infinity/NaN are covered by the unit runtime test.
+    from sqlalchemy import select, update
+    from sqlalchemy.orm import Session
+
+    from src.api.runtime import Runtime
+    from src.db.models import ModelVersion
+
+    engine = _db_engine()
+    with engine.connect() as conn:
+        trans = conn.begin()
+        try:
+            session = Session(bind=conn, join_transaction_mode="create_savepoint")
+            row = session.scalars(select(ModelVersion).where(ModelVersion.is_active.is_(True))).first()
+            if row is None:
+                pytest.skip("No active model (run `make register`)")
+            broken = dict(row.conformal_quantiles)
+            broken["quantiles"] = {lv: list(qs) for lv, qs in broken["quantiles"].items()}
+            broken["quantiles"]["0.8"][0] = -1.0
+            session.execute(update(ModelVersion).where(ModelVersion.is_active.is_(True)).values(conformal_quantiles=broken))
+            session.flush()
+            loaded: list[Path] = []
+            runtime = Runtime(lambda: Session(bind=conn, join_transaction_mode="create_savepoint"), refresh_seconds=60,
+                              loader=lambda path, conformal: loaded.append(path) or object())
+            state = runtime.state()
+            assert state.predictor is None and loaded == []
+            assert any("invalid conformal quantiles" in p for p in state.problems)
             session.close()
         finally:
             trans.rollback()
