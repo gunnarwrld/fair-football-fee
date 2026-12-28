@@ -116,12 +116,12 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request:
 
 | Job | What it checks |
 |---|---|
-| Python | `ruff`, Alembic migrations on an empty Postgres plus `alembic check`, and the unit tests (`make test-unit`) |
+| Python | `ruff`, Alembic migrations on an empty Postgres plus `alembic check`, the unit tests (`make test-unit`), and the database-backed tests (`make seed-ci-db test-db`) |
 | API contract | `make api-types` regenerates `frontend/openapi.json` and the TypeScript types, which must match the committed ones |
 | Frontend | `make web-check`: type-check, lint, vitest, production build |
 | Docker | both images build; the API image loads XGBoost and starts without a database, reporting it instead of crashing |
 
-Run the same checks locally with `make lint`, `make test-unit` and `make web-check`. Tests that need the data lakehouse (`data`) or the loaded database (`db`) run locally with `make test`. CI and the API image install the exact library versions in `constraints.txt`, the ones the model was trained and tested with.
+Run the same checks locally with `make lint`, `make test-unit` and `make web-check`. Tests that need the data lakehouse (`data`) run locally with `make test`. Database-backed tests (`db`) run in CI against a seeded fixture player, and locally against `make db` with `make test`. CI and the API image install the exact library versions in `constraints.txt`, the ones the model was trained and tested with.
 
 ## License
 

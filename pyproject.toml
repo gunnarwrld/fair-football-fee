@@ -60,7 +60,7 @@ pythonpath = ["."]
 addopts = "-v --tb=short"
 markers = [
     "data: tests that validate local gitignored Parquet lakehouse artifacts (skipped on clean clone)",
-    "db: tests that need the local Postgres from `make db` (skipped when it is unreachable)",
+    "db: tests that need Postgres (`make db` locally, or the CI fixture seed; skipped when unreachable unless CI_REQUIRE_DB=1)",
 ]
 
 [tool.ruff]
