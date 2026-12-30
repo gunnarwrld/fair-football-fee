@@ -10,7 +10,15 @@ import pandas as pd
 import pytest
 
 from src.features.engineer import MAIN_MODEL_FEATURES
-from src.ml.data import feature_frame, ratio_to_log_value, to_eur
+from src.ml.data import TARGET, feature_frame, ratio_to_log_value, to_eur
+from src.ml.experiments import (
+    POST_PEAK_AGE,
+    UNCONSTRAINED_AGE_FEATURES,
+    add_age_experiment_features,
+    age_experiment_cv,
+    age_experiment_specs,
+    monotone_constraints_tuple,
+)
 from src.ml.metrics import block_bootstrap_diff, regression_metrics
 from src.ml.models import PositionAgeMedianBaseline
 from src.ml.tuning import expanding_window_folds
@@ -106,3 +114,113 @@ def test_final_model_never_trained_on_calibration_or_test_rows() -> None:
     assert meta["evaluation_rows"]["val_calib"]["from"] >= "2024-07-01"
     preds = pd.read_parquet(predictions_path)
     assert set(preds["split"]) == {"val_tune", "val_calib", "test"}
+
+
+def test_add_age_experiment_features_piecewise_and_interaction() -> None:
+    df = pd.DataFrame(
+        {
+            "age_at_valuation": [22.0, POST_PEAK_AGE, 31.5],
+            "mins_last_12m": [1000.0, 2000.0, 1800.0],
+        }
+    )
+    out = add_age_experiment_features(df, peak_age=POST_PEAK_AGE)
+    assert out["age_x_mins_12m"].tolist() == pytest.approx([22000.0, 56000.0, 56700.0])
+    assert out["age_to_peak"].tolist() == pytest.approx([22.0, 28.0, 28.0])
+    assert out["age_over_peak"].tolist() == pytest.approx([0.0, 0.0, 3.5])
+    assert out["age_over_peak_x_mins_12m"].tolist() == pytest.approx([0.0, 0.0, 6300.0])
+
+
+def test_monotone_constraints_tuple_alignment_and_validation() -> None:
+    feats = ["age_to_peak", "age_over_peak", "mins_last_12m"]
+    assert monotone_constraints_tuple(feats, {"age_over_peak": -1}) == (0, -1, 0)
+    with pytest.raises(ValueError, match="unknown features"):
+        monotone_constraints_tuple(feats, {"missing_col": -1})
+    with pytest.raises(ValueError, match=r"\{-1, 0, 1\}"):
+        monotone_constraints_tuple(feats, {"age_over_peak": -2})
+
+
+def test_age_experiment_specs_replaces_unconstrained_age_for_monotone_arms() -> None:
+    specs = age_experiment_specs(
+        ["position_group", "age_at_valuation", "age_squared", "mins_last_12m"]
+    )
+    assert set(specs) == {
+        "main",
+        "main + age_x_mins_12m",
+        "post_peak_monotone",
+        "post_peak_monotone + age_over_peak_x_mins_12m",
+    }
+    for name in ("post_peak_monotone", "post_peak_monotone + age_over_peak_x_mins_12m"):
+        feats, constraints = specs[name]
+        for raw_age in UNCONSTRAINED_AGE_FEATURES:
+            assert raw_age not in feats
+        assert "age_to_peak" in feats and "age_over_peak" in feats
+        assert constraints["age_over_peak"] == -1
+
+
+def test_age_experiment_cv_enforces_train_only_and_computes_29_plus_metrics() -> None:
+    cycles = ["2016/2017"] * 4 + ["2017/2018"] * 4 + ["2018/2019"] * 4
+    df = pd.DataFrame(
+        {
+            "cycle": cycles,
+            "split": ["train"] * len(cycles),
+            "position_group": ["MID", "FWD", "DEF", "MID"] * 3,
+            "age_at_valuation": [22.0, 26.0, 29.5, 33.0] * 3,
+            "age_squared": [22.0**2, 26.0**2, 29.5**2, 33.0**2] * 3,
+            "mins_last_12m": [1500.0, 2000.0, 1800.0, 1200.0] * 3,
+            TARGET: [0.5, 0.8, -0.2, -0.6] * 3,
+        }
+    )
+    levels = {"position_group": ["DEF", "FWD", "MID"]}
+    base_features = ["position_group", "age_at_valuation", "age_squared", "mins_last_12m"]
+
+    seen_constraints: list[tuple[int, ...] | None] = []
+
+    class _StubModel:
+        def __init__(self, monotone_constraints: tuple[int, ...] | None = None) -> None:
+            self.monotone_constraints = monotone_constraints
+            self.mean_ = 0.0
+
+        def fit(self, X: pd.DataFrame, y: np.ndarray) -> _StubModel:
+            self.mean_ = float(np.mean(y))
+            return self
+
+        def predict(self, X: pd.DataFrame) -> np.ndarray:
+            # Slightly penalize age_over_peak when monotone constraints are active
+            offset = (
+                -0.1 * X["age_over_peak"].to_numpy(dtype=float)
+                if self.monotone_constraints
+                else 0.0
+            )
+            return np.full(len(X), self.mean_, dtype=float) + offset
+
+    def _factory(_params: dict[str, object], **overrides: object) -> _StubModel:
+        mc = overrides.get("monotone_constraints")
+        seen_constraints.append(mc if isinstance(mc, tuple) else None)
+        return _StubModel(mc if isinstance(mc, tuple) else None)
+
+    res = age_experiment_cv(
+        df,
+        params={},
+        levels=levels,
+        validation_cycles=("2017/2018", "2018/2019"),
+        base_features=base_features,
+        model_factory=_factory,
+    )
+    assert res["folds"] == ["2017/2018", "2018/2019"]
+    assert res["arms"]["main"]["age_29_plus"]["n_rows"] == 4
+    assert res["arms"]["post_peak_monotone"]["monotone_constraints"] == {"age_over_peak": -1}
+    assert any(mc is not None and -1 in mc for mc in seen_constraints)
+    assert any(mc is None for mc in seen_constraints)
+    assert set(res["arms"]["main"]["by_age_band"]) == {"<21", "21-24", "25-28", "29-31", "32+"}
+
+    bad = df.copy()
+    bad.loc[0, "split"] = "val_tune"
+    with pytest.raises(ValueError, match="train rows only"):
+        age_experiment_cv(
+            bad,
+            params={},
+            levels=levels,
+            validation_cycles=("2017/2018",),
+            base_features=base_features,
+            model_factory=_factory,
+        )
