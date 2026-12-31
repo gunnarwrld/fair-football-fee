@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     db_pool_timeout_seconds: float = 2.0
     cors_origins: list[str] = ["http://localhost:3000"]
     log_level: str = "INFO"
+    # Per-player injury totals and injury drivers stay unpublished unless a deployment opts in
+    expose_injury_details: bool = False
 
     @property
     def raw_data_dir(self) -> Path:

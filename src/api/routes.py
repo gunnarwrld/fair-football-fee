@@ -11,7 +11,15 @@ import numpy as np
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
 
 from src.api.cache import CacheStatus
-from src.api.deps import CacheDep, LogWriterDep, RepoDep, ServableStateDep, StateDep, rate_limit
+from src.api.deps import (
+    CacheDep,
+    ExposeInjuryDep,
+    LogWriterDep,
+    RepoDep,
+    ServableStateDep,
+    StateDep,
+    rate_limit,
+)
 from src.api.runtime import ServingState
 from src.api.schemas import (
     ErrorOut,
@@ -120,10 +128,12 @@ def player_valuation(
     state: ServableStateDep,
     cache: CacheDep,
     log_writer: LogWriterDep,
+    expose_injury_details: ExposeInjuryDep,
 ) -> ValuationOut:
     started = time.perf_counter()
     raw, status = cache.get_or_compute(
-        valuation_key(state, player_id), lambda: current_valuation(repo, state, player_id).model_dump_json()
+        valuation_key(state, player_id, expose_injury_details),
+        lambda: current_valuation(repo, state, player_id, expose_injury_details).model_dump_json(),
     )
     out = ValuationOut.model_validate_json(raw)
     response.headers["X-Cache"] = str(status)
@@ -145,15 +155,18 @@ def what_if(
     state: ServableStateDep,
     cache: CacheDep,
     log_writer: LogWriterDep,
+    expose_injury_details: ExposeInjuryDep,
 ) -> WhatIfOut:
     started = time.perf_counter()
     pid, scenario = body.player_id, body.scenario.as_dict()
     raw_current, _ = cache.get_or_compute(
-        valuation_key(state, pid), lambda: current_valuation(repo, state, pid).model_dump_json()
+        valuation_key(state, pid, expose_injury_details),
+        lambda: current_valuation(repo, state, pid, expose_injury_details).model_dump_json(),
     )
     current = ValuationOut.model_validate_json(raw_current)
     raw, status = cache.get_or_compute(
-        whatif_key(state, pid, scenario), lambda: whatif_valuation(repo, state, pid, scenario, current).model_dump_json()
+        whatif_key(state, pid, scenario, expose_injury_details),
+        lambda: whatif_valuation(repo, state, pid, scenario, current, expose_injury_details).model_dump_json(),
     )
     out = WhatIfOut.model_validate_json(raw)
     response.headers["X-Cache"] = str(status)

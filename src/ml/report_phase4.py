@@ -411,7 +411,10 @@ def write_model_card(artifact_dir: Path) -> Path:
         "",
         ("- dcaribou/transfermarkt-datasets (CC0): valuations, appearances, games, transfers. salimt/football-datasets "
         "(no license): injuries and profiles. Both pinned by commit and SHA-256 in `data/raw/MANIFEST.json`."),
-        "- salimt-derived data is never redistributed, and raw injury records are never exposed by the API.",
+        ("- salimt-derived data is never redistributed, and raw injury records are never exposed by the API. "
+        "By default the API also withholds per-player injury totals and injury-named drivers "
+        "(`EXPOSE_INJURY_DETAILS` is false). The model still uses aggregated injury features. "
+        "Licence and GDPR questions for this source remain open."),
         ("- Every feature uses source rows dated strictly before t; ongoing injuries are clipped at t. Verified by truncation "
         "invariance and train/serve parity tests."),
         (f"- Population: Premier League snapshots with ≥ 450 tracked minutes in the prior 365 days and a club confirmed by "
@@ -470,7 +473,8 @@ def write_model_card(artifact_dir: Path) -> Path:
         "",
         ("- The players are real people. Estimates describe a crowd valuation, not a player's worth or ability, and the API "
         "and UI must label them that way."),
-        "- Injury history is used only as aggregated features; individual injury records are never shown or returned.",
+        ("- Injury history is used only as aggregated features; individual injury records are never shown or returned. "
+        "By default those aggregated totals and injury-named drivers are also withheld from API and UI responses."),
         "",
         "## Reproduce",
         "",

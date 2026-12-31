@@ -63,7 +63,7 @@ Exact TreeSHAP per prediction, shown as multiplicative effects vs a typical play
 Raw data is not committed. `make pipeline` does not download it: `src/data/ingest.py` checks every file listed in `PINNED_SOURCES` (`src/data/pit_sql.py`) under `data/raw/sources/` against its SHA-256 and size, and stops if one is missing or differs. Download each pinned URL to `data/raw/sources/<key>`, for example `data/raw/sources/dcaribou/games.csv.gz`. Ingestion then writes `data/raw/MANIFEST.json`, which sets the `data_version`.
 
 - `dcaribou/transfermarkt-datasets` (CC0-1.0): competitions, clubs, players, player valuations, appearances, games, transfers.
-- `salimt/football-datasets` (no license file, so all rights reserved): player profiles, market values, injuries, team competition seasons, player performances. Its raw and derived files stay gitignored, and the API never returns raw injury records.
+- `salimt/football-datasets` (no license file, so all rights reserved): player profiles, market values, injuries, team competition seasons, player performances. Its raw and derived files stay gitignored, and the API never returns raw injury records. By default the API also withholds per-player injury totals and injury-named drivers (`EXPOSE_INJURY_DETAILS` is false). The model still uses aggregated injury features. Licence and GDPR questions for this source remain open.
 
 The pinned files live on third-party hosts. If a host moves or removes one, the pipeline cannot run until a new pin is reviewed. Sources, hashes and license notes: [data_audit_report.md](data_audit_report.md).
 

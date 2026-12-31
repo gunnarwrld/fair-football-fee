@@ -116,13 +116,18 @@ export interface components {
         ContextOut: {
             /**
              * Injury Days 12M
-             * @description None when the player isn't in the injury source
+             * @description None when this deployment hides injury details, or when the player isn't in the injury source
              */
             injury_days_12m: number | null;
             /** Injury Days 24M */
             injury_days_24m: number | null;
             /** Injury Count 24M */
             injury_count_24m: number | null;
+            /**
+             * Injury Details Shown
+             * @description False when this deployment hides per-player injury totals and injury drivers
+             */
+            injury_details_shown: boolean;
             /**
              * Contract Expires At
              * @description Current contract end; not a model feature

@@ -44,6 +44,7 @@ def create_app(
     limiter: RateLimiter | None = None,
     log_writer: Callable[[dict[str, Any]], None] | None = None,
     max_concurrent: int | None = None,
+    expose_injury_details: bool | None = None,
 ) -> FastAPI:
     logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -67,6 +68,9 @@ def create_app(
         lifespan=lifespan,
     )
     limit = settings.max_concurrent_requests if max_concurrent is None else max_concurrent
+    app.state.expose_injury_details = (
+        settings.expose_injury_details if expose_injury_details is None else expose_injury_details
+    )
     in_flight = 0
     health_path = f"{settings.api_v1_prefix}/health"
 

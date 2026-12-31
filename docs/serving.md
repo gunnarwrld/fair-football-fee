@@ -22,7 +22,7 @@ The API image holds code and serving libraries only, installed at the versions i
 
 ## Cache
 
-Valuations use cache-aside in Redis, with a singleflight lock so that concurrent misses compute once (`X-Cache: HIT`, `MISS` or `BYPASS`). Cache keys include the model version, the data version and the response schema version, so a new model or deploy never reads old entries. Redis is an optimization, never a dependency: any Redis error gives an uncached answer, and a circuit breaker skips Redis for 30 s. The what-if rate limiter fails open.
+Valuations use cache-aside in Redis, with a singleflight lock so that concurrent misses compute once (`X-Cache: HIT`, `MISS` or `BYPASS`). Cache keys include the model version, the data version, the response schema version and whether injury details are shown, so a new model, deploy or injury-display flag never reads old entries. Redis is an optimization, never a dependency: any Redis error gives an uncached answer, and a circuit breaker skips Redis for 30 s. The what-if rate limiter fails open.
 
 Tests: `test_cache_aside_computes_once_then_hits`, `test_concurrent_misses_compute_once_singleflight`, `test_dead_redis_bypasses_and_the_breaker_stops_trying_until_retry`, `test_rate_limiter_counts_per_minute_and_fails_open`, `test_a_new_model_version_never_reads_old_cache_entries`.
 

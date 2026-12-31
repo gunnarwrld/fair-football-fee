@@ -226,7 +226,7 @@
               }
             ],
             "title": "Injury Days 12M",
-            "description": "None when the player isn't in the injury source"
+            "description": "None when this deployment hides injury details, or when the player isn't in the injury source"
           },
           "injury_days_24m": {
             "anyOf": [
@@ -250,6 +250,11 @@
             ],
             "title": "Injury Count 24M"
           },
+          "injury_details_shown": {
+            "type": "boolean",
+            "title": "Injury Details Shown",
+            "description": "False when this deployment hides per-player injury totals and injury drivers"
+          },
           "contract_expires_at": {
             "anyOf": [
               {
@@ -269,6 +274,7 @@
           "injury_days_12m",
           "injury_days_24m",
           "injury_count_24m",
+          "injury_details_shown",
           "contract_expires_at"
         ],
         "title": "ContextOut",

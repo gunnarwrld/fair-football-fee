@@ -50,6 +50,7 @@ services:
       WEB_CONCURRENCY: ${API_WORKERS:-2}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
       MAX_CONCURRENT_REQUESTS: ${MAX_CONCURRENT_REQUESTS:-16}
+      EXPOSE_INJURY_DETAILS: ${EXPOSE_INJURY_DETAILS:-false}
       # Proxies allowed to set X-Forwarded-For. Behind a reverse proxy, set this to its address, or
       # the per-IP what-if limit sees every user as the proxy; anyone else's header is ignored.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}

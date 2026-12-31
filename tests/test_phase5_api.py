@@ -39,7 +39,7 @@ from src.api.runtime import ServingState
 from src.features.engineer import MAIN_MODEL_FEATURES, SHRINKAGE_M0_MINUTES
 from src.features.whatif import INPUT_FEATURE, WHATIF_BOUNDS, ScenarioError, apply_scenario
 from src.ml.data import feature_frame
-from src.ml.predictor import Predictor
+from src.ml.predictor import Predictor, Valuation
 
 ARTIFACT_DIR = Path("artifacts/v1.0.0")
 LEVELS = {"position_group": ["DEF", "FWD", "GK", "MID"], "preferred_foot": ["both", "left", "right", "unknown"]}
@@ -55,6 +55,12 @@ FAKE_FEATURES: dict[str, Any] = {
     "cards_per90_12m": 0.124138, "clean_sheets_per90_12m": 0.217241, "goals_conceded_per90_12m": 1.055172,
     "minutes_trend_12m_vs_prev12m": 400.0, "injury_days_12m": None, "injury_days_24m": None, "injury_count_12m": None,
     "injury_count_24m": None, "is_currently_injured_at_t": None, "days_since_last_injury_end_capped": None,
+}
+# Same fake player, with injury totals present so hiding cannot hide behind missing source data
+FAKE_FEATURES_WITH_INJURY: dict[str, Any] = {
+    **FAKE_FEATURES,
+    "injury_days_12m": 18.0, "injury_days_24m": 40.0, "injury_count_12m": 2.0, "injury_count_24m": 3.0,
+    "is_currently_injured_at_t": 0.0, "days_since_last_injury_end_capped": 12.0,
 }
 FAKE_CONFORMAL: dict[str, Any] = {
     "config": "mondrian + recentering", "data_version": "fake-data", "created_at": "2026-01-01T00:00:00+00:00",
@@ -349,9 +355,111 @@ def test_valuation_carries_slider_inputs_and_read_only_context(api: Any) -> None
     assert body["inputs"] == {"age_years": 24.5, "minutes_last_12m": 2000.0, "appearances_last_12m": 28.0,
                               "goals_last_12m": 4.0, "assists_last_12m": 3.0}
     assert body["context"] == {"injury_days_12m": None, "injury_days_24m": None, "injury_count_24m": None,
-                               "contract_expires_at": "2028-06-30"}
+                               "injury_details_shown": False, "contract_expires_at": "2028-06-30"}
     bounds = api.client.get("/v1/model").json()["whatif_bounds"]
     assert bounds == {k: list(v) for k, v in WHATIF_BOUNDS.items()}
+
+
+INJURY_DRIVER_FEATURES = {
+    "injury_days_12m", "injury_days_24m", "injury_count_12m", "injury_count_24m",
+    "is_currently_injured_at_t", "days_since_last_injury_end_capped",
+}
+
+
+class InjuredFakeRepo(FakeRepo):
+    def __init__(self) -> None:
+        super().__init__()
+        self.features = {1: CurrentFeatures(1, date(2026, 6, 3), "fake-data", 20e6, dict(FAKE_FEATURES_WITH_INJURY))}
+
+
+class InjuryFirstPredictor:
+    """Puts a real injury driver first so it would occupy a top-5 slot if the API did not hide it."""
+
+    def __init__(self, inner: Predictor) -> None:
+        self._inner = inner
+        self.display_level = inner.display_level
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def value(self, features: dict[str, Any], league_median_eur: float) -> Valuation:
+        valued = self._inner.value(features, league_median_eur)
+        injury = [d for d in valued.drivers if d["feature"] in INJURY_DRIVER_FEATURES]
+        rest = [d for d in valued.drivers if d["feature"] not in INJURY_DRIVER_FEATURES]
+        return Valuation(
+            estimate_eur=valued.estimate_eur, pred_ratio=valued.pred_ratio, offset=valued.offset,
+            league_median_eur=valued.league_median_eur, baseline_eur=valued.baseline_eur,
+            intervals=valued.intervals, drivers=injury[:1] + rest + injury[1:],
+        )
+
+
+def _injury_client(
+    predictor: Any, repo: type[FakeRepo] = InjuredFakeRepo, expose_injury_details: bool | None = None,
+) -> TestClient:
+    cache = _cache()
+    kwargs: dict[str, Any] = {
+        "runtime": FakeRuntime(_state(predictor)), "cache": cache,
+        "limiter": RateLimiter(cache, 5), "log_writer": lambda entry: None,
+    }
+    if expose_injury_details is not None:
+        kwargs["expose_injury_details"] = expose_injury_details
+    app = create_app(**kwargs)
+    app.dependency_overrides[get_repo] = repo
+    return TestClient(app)
+
+
+def _assert_injury_hidden(body: dict[str, Any]) -> None:
+    assert body["context"]["injury_days_12m"] is None
+    assert body["context"]["injury_days_24m"] is None
+    assert body["context"]["injury_count_24m"] is None
+    assert body["context"]["injury_details_shown"] is False
+    assert not any(d["feature"] in INJURY_DRIVER_FEATURES for d in body["drivers"])
+    effects = [d["effect_pct"] for d in body["drivers"]] + [body["other_drivers_effect_pct"], body["adjustment"]["effect_pct"]]
+    assert 1 + body["estimate_eur"] == pytest.approx((1 + body["baseline_eur"]) * np.prod([1 + e for e in effects]), rel=1e-5)
+
+
+def test_injury_details_are_hidden_by_default_even_with_injury_history(fake_predictor: Predictor) -> None:
+    with _injury_client(fake_predictor) as client:
+        current = client.get("/v1/players/1/valuation")
+        whatif = client.post("/v1/valuations", json={"player_id": 1, "scenario": {"age_years": 25}})
+    assert current.status_code == whatif.status_code == 200
+    _assert_injury_hidden(current.json())
+    _assert_injury_hidden(whatif.json())
+
+
+def test_injury_details_are_returned_when_the_flag_is_on(fake_predictor: Predictor) -> None:
+    with _injury_client(fake_predictor, expose_injury_details=True) as client:
+        body = client.get("/v1/players/1/valuation").json()
+        whatif = client.post("/v1/valuations", json={"player_id": 1, "scenario": {"age_years": 25}}).json()
+    for payload in (body, whatif):
+        assert payload["context"]["injury_days_12m"] == 18.0
+        assert payload["context"]["injury_days_24m"] == 40.0
+        assert payload["context"]["injury_count_24m"] == 3.0
+        assert payload["context"]["injury_details_shown"] is True
+
+
+def test_hidden_injury_driver_falls_into_other_and_still_multiplies_back(fake_predictor: Predictor) -> None:
+    wrapped = InjuryFirstPredictor(fake_predictor)
+    with _injury_client(wrapped) as hidden, _injury_client(wrapped, expose_injury_details=True) as shown:
+        hidden_body = hidden.get("/v1/players/1/valuation").json()
+        shown_body = shown.get("/v1/players/1/valuation").json()
+    assert shown_body["drivers"][0]["feature"] in INJURY_DRIVER_FEATURES
+    _assert_injury_hidden(hidden_body)
+    assert hidden_body["estimate_eur"] == shown_body["estimate_eur"]
+    assert hidden_body["interval"] == shown_body["interval"]
+    assert hidden_body["intervals"] == shown_body["intervals"]
+
+
+def test_estimates_and_intervals_do_not_depend_on_the_injury_flag(fake_predictor: Predictor) -> None:
+    with _injury_client(fake_predictor) as hidden, _injury_client(fake_predictor, expose_injury_details=True) as shown:
+        hidden_body = hidden.get("/v1/players/1/valuation").json()
+        shown_body = shown.get("/v1/players/1/valuation").json()
+        hidden_whatif = hidden.post("/v1/valuations", json={"player_id": 1, "scenario": {"minutes_last_12m": 2600}}).json()
+        shown_whatif = shown.post("/v1/valuations", json={"player_id": 1, "scenario": {"minutes_last_12m": 2600}}).json()
+    for left, right in ((hidden_body, shown_body), (hidden_whatif, shown_whatif)):
+        assert left["estimate_eur"] == right["estimate_eur"]
+        assert left["interval"] == right["interval"]
+        assert left["intervals"] == right["intervals"]
 
 
 def test_drivers_multiply_back_to_the_estimate(api: Any) -> None:
