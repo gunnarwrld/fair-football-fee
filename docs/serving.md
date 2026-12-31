@@ -38,7 +38,7 @@ Tests: `test_past_the_concurrency_limit_requests_get_an_immediate_503`, `test_no
 
 ## Browser, CORS and proxies
 
-The UI fetches all data from the browser, so the per-IP limit sees each user rather than the Next.js server. CORS allows `http://localhost:3000` by default. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address, so the client IP is taken from `X-Forwarded-For` only when a trusted proxy sent it (`test_forwarded_for_is_believed_only_from_a_trusted_proxy`).
+The UI fetches all data from the browser, so the per-IP limit sees each user rather than the Next.js server. CORS allows `http://localhost:3000` by default; `CORS_ORIGINS` takes a JSON list of exact origins and refuses a wildcard. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` to the proxy's address, so the client IP is taken from `X-Forwarded-For` only when a trusted proxy sent it (`test_forwarded_for_is_believed_only_from_a_trusted_proxy`). For a public host, follow the [hosting runbook](hosting.md).
 
 ## Containers
 

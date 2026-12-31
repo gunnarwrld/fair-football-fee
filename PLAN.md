@@ -9,8 +9,8 @@ Goal: Evolve the Premier League Transfermarkt market-value predictor (XGBoost, F
 | T03 | Re-derive club-at-valuation from appearances in Phase 1 cleaning to recover ~8% excluded training rows | refactor | M | todo |
 | T04 | Add regression and truncation-invariance tests for appearance-derived club attribution | tests | S | todo |
 | T05 | Calibrate, evaluate once on test, and update model card and README metrics if v1.1.0 beats v1.0.0 in CV | feature | M | todo |
-| T06 | Prepare hosted deployment config and runbook (managed Postgres/Redis, read-only artifacts volume, FORWARDED_ALLOW_IPS) | ci | M | todo |
-| T07 | Harden hosted config (configurable CORS, proxy rate-limit verification) and check Starlette/httpx TestClient deprecation | security | S | todo |
+| T06 | Prepare hosted deployment config and runbook (managed Postgres/Redis, read-only artifacts volume, FORWARDED_ALLOW_IPS) | ci | M | done |
+| T07 | Harden hosted config (configurable CORS, proxy rate-limit verification) and check Starlette/httpx TestClient deprecation | security | S | done |
 
 ## Done when
 - `PLAN.md` and `STATUS.md` reflect the completed Phases 0–7 baseline and prioritized post-v1.0.0 follow-ups from `README.md`, `docs/PROJECT_LOG.md`, and `CLAUDE.md`.
