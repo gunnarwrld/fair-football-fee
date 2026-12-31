@@ -83,7 +83,7 @@ GitHub Actions runs four jobs on every push to `main` and every pull request:
 | Frontend | `make web-check`: type-check, lint, vitest, production build |
 | Docker | both images build; the API image loads XGBoost and starts without a database, reporting it instead of crashing |
 
-`tests/` holds 108 pytest test functions (counted from `def test_`). The 17 marked `data` need the local data lakehouse: they skip on a clean clone and run locally with `make test`. The other 91 run in CI, including the 5 marked `db`; locally those use the database from `make db`. The frontend has 15 vitest tests. CI and the API image install the versions pinned in `constraints.txt`.
+`tests/` holds 115 pytest test functions (counted from `def test_`). The 17 marked `data` need the local data lakehouse: they skip on a clean clone and run locally with `make test`. The other 98 run in CI, including the 5 marked `db`; locally those use the database from `make db`. The frontend has 18 vitest tests. CI and the API image install the versions pinned in `constraints.txt`.
 
 ## Limits
 
@@ -91,14 +91,10 @@ GitHub Actions runs four jobs on every push to `main` and every pull request:
 - **Narrow scope.** Premier League players with at least 450 tracked minutes in the prior 12 months and a club confirmed by match data ([findings](docs/phase2_1_population_findings.md)).
 - **Weak spots** ([model card](reports/model_card_v1.0.0.md)): players aged 32+ are over-valued (MdAPE 62.3% before recentering); players under €5M have MdAPE 131.4%, and the 80% interval covers 53.0% of them.
 - **Outside data hosts.** The pinned files come from third-party hosts that may remove them. `salimt/football-datasets` has no license, so its files are never committed.
-- **Injury details hidden by default.** Per-player injury totals and injury-named drivers are not published unless `EXPOSE_INJURY_DETAILS=true`. The model still uses injury history as an input.
+- **Injury details hidden by default.** Per-player injury totals and injury-named drivers are not published unless `EXPOSE_INJURY_DETAILS=true`. The model still uses injury history as an input. Whether the totals may be published at all (GDPR, and the source has no license) is an open question ([methodology](docs/methodology.md#data-and-licensing)).
 - **Local only.** No hosted demo and no authentication; what-ifs are limited to 60 a minute per client IP.
 - **Machine-dependent load numbers.** They come from one laptop run and vary.
 
 ## License
 
 Code: MIT, see [LICENSE](LICENSE). Data keeps its own licenses: `dcaribou/transfermarkt-datasets` is CC0-1.0; `salimt/football-datasets` has no license file, so all rights are reserved ([data audit](docs/data_audit_report.md)).
-
-## Data and licensing
-
-Raw data is not committed. `salimt/football-datasets` has no license file, and its injury records are health-related. By default the API and UI do not publish per-player injury totals or injury-named drivers (`EXPOSE_INJURY_DETAILS` is false). The model still uses aggregated injury features. Licence and GDPR questions for this source remain open; this project does not treat that as settled. More on sources: [methodology](docs/methodology.md#data-and-licensing).

@@ -932,7 +932,8 @@ def test_real_api_values_a_player_without_injury_history() -> None:
     engine.dispose()
     if player_id is None:
         _db_unavailable("every serving player has an injury history")
-    app = create_app(cache=_cache(), log_writer=lambda entry: None)
+    # Injury drivers are hidden by default, which would make the last assertion always true
+    app = create_app(cache=_cache(), log_writer=lambda entry: None, expose_injury_details=True)
     with TestClient(app) as client:
         r = client.get(f"/v1/players/{player_id}/valuation")
     assert r.status_code == 200, r.text
