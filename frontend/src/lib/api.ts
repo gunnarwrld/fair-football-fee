@@ -57,7 +57,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new ApiError(0, "network", `The API can't be reached at ${API_BASE}. Is it running?`);
   }
-  if (!res.ok) throw await toApiError(res);
+  if (!res.ok) {
+    const error = await toApiError(res);
+    if (path.startsWith("/players?") && error.status === 429 && error.retryAfterSeconds) {
+      error.message = `Too many searches. Wait ${error.retryAfterSeconds} s.`;
+    }
+    throw error;
+  }
   return (await res.json()) as T;
 }
 

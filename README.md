@@ -48,7 +48,7 @@ flowchart LR
 ```
 
 - **The model is data, not code.** The API reads the active version from `model_versions` every 60 s and loads it from the read-only `artifacts/` mount, so a new model needs no new image.
-- **The browser calls the API directly,** because the what-if rate limit is per client IP. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` ([hosting runbook](docs/hosting.md)).
+- **The browser calls the API directly,** because search and what-if limits are per client IP. Each IP gets 120 searches (`SEARCH_RATE_LIMIT_PER_MINUTE`) and 60 what-ifs (`RATE_LIMIT_PER_MINUTE`) per clock minute by default. Set either to zero or less to disable it. A burst across a minute boundary can use twice the limit. Without Redis each worker counts separately, so the ceiling per minute is the limit times the number of workers. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` ([hosting runbook](docs/hosting.md)).
 
 Endpoints, caching and load shedding: [serving](docs/serving.md). Reasons for each choice: [`docs/PROJECT_LOG.md`](docs/PROJECT_LOG.md).
 
