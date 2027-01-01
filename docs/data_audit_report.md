@@ -59,11 +59,11 @@
 | `Missing` | `Attack` | 28 | Map to GK/DEF/MID/FWD |
 | `Missing` | `Defender` | 24 | Map to GK/DEF/MID/FWD |
 
-### 4.2 Missing Club / League & Active Serving Scope (`player_current_features`)
+### 4.2 Missing Club / League & Pre-ingestion Candidates
 - Total `dcaribou` players: **50,149**
 - `current_club_domestic_competition_id IS NULL`: **2,986** (retired, free agents, or non-headline clubs)
-- **Active Supported Serving Scope (`player_current_features` rows)**: **536** players (`GB1`: **525**, `EC1`: **11**)
-- **Policy**: Populate players.current_league_code with COALESCE(current_club_domestic_competition_id, last_valuation_league_code, 'UNKNOWN') to satisfy NOT NULL on historical players, but NEVER use players.current_league_code to define active API serving scope. Instead, active serving scope is defined exclusively by row existence in player_current_features (players with a valuation in the last ~12 months >= 2025-06-12, not retired/unattached, whose club's 2025 season league is GB1 or EC1): 525 GB1 players and 11 EC1 players (536 total). Live API serving is therefore effectively Premier League (97.9% GB1), while EC1 is primarily an historical evaluation-only OOD slice.
+- **Pre-ingestion candidates**: **536** players (`GB1`: **525**, `EC1`: **11**)
+- **Policy**: These counts describe pre-ingestion candidates (97.9% GB1). The audit includes EC1 and can count players with fewer than 450 tracked minutes. The API requires GB1, at least 450 tracked minutes in the prior 365 days and a club confirmed by match data. See active_serving_scope in data/features/feature_manifest.json for the serving counts after filtering.
 
 ### 4.3 Valuation Cleaning Drop Log
 - Raw valuation rows (`dcaribou/player_valuations.csv.gz`): **656,301**
@@ -101,7 +101,7 @@
 | `2024/2025` | 1,387 | 577 | 51.6% | 92.2% | 96 | 52 | 11.5% | 18.8% |
 | `2025/2026` | 1,530 | 565 | 15.2% | 86.6% | 56 | 35 | 3.6% | 21.4% |
 
-> **Note on `EC1` Survivorship OOD Slice & Live Serving Scope**: With **665 Tier-1 valuations across 137 players at 26 clubs** historically, and only **11 active `EC1` players** vs. **525 active `GB1` players** in `player_current_features`, live API serving is effectively Premier League (`GB1`), while `EC1` is an historical evaluation-only out-of-distribution (OOD) slice of Ecuador-stage valuations for players who reached Transfermarkt-tracked clubs. Phase 3 reports player-level block bootstrap confidence intervals on the `56` test-split `EC1` valuations.
+> **EC1 survivorship bias**: The audit found **665 Tier-1 valuations across 137 players at 26 clubs**. These Ecuador records come from players who reached Transfermarkt-tracked clubs. The model excludes EC1 from training, evaluation and serving.
 
 ### Temporal Split Cutoffs & Computed Row Counts
 | Split | Cycles | Min Valuation Date | Max Valuation Date | Total Valuations | `GB1` Valuations | `EC1` Valuations | `EC1` Players |
