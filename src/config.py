@@ -1,5 +1,7 @@
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -33,10 +35,22 @@ class Settings(BaseSettings):
     max_concurrent_requests: int = 16
     # How long a request waits for a free database connection before a 503 (SQLAlchemy's default: 30 s)
     db_pool_timeout_seconds: float = 2.0
+    # A JSON list of exact browser origins, for example ["https://fees.example.com"]
     cors_origins: list[str] = ["http://localhost:3000"]
     log_level: str = "INFO"
     # Per-player injury totals and injury drivers stay unpublished unless a deployment opts in
     expose_injury_details: bool = False
+
+    @field_validator("cors_origins")
+    @classmethod
+    def exact_origins_only(cls, origins: list[str]) -> list[str]:
+        """Refuse a wildcard, and any value that no browser sends and so would never match."""
+        for origin in origins:
+            parts = urlsplit(origin)
+            exact = f"{parts.scheme}://{parts.netloc}".lower() == origin
+            if parts.scheme not in ("http", "https") or not parts.hostname or not exact or "*" in origin:
+                raise ValueError(f"{origin!r} is not an exact origin such as https://fees.example.com")
+        return origins
 
     @property
     def raw_data_dir(self) -> Path:

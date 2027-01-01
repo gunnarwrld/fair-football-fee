@@ -48,7 +48,7 @@ flowchart LR
 ```
 
 - **The model is data, not code.** The API reads the active version from `model_versions` every 60 s and loads it from the read-only `artifacts/` mount, so a new model needs no new image.
-- **The browser calls the API directly,** because the what-if rate limit is per client IP. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS`.
+- **The browser calls the API directly,** because the what-if rate limit is per client IP. Behind a reverse proxy, set `FORWARDED_ALLOW_IPS` ([hosting runbook](docs/hosting.md)).
 
 Endpoints, caching and load shedding: [serving](docs/serving.md). Reasons for each choice: [`docs/PROJECT_LOG.md`](docs/PROJECT_LOG.md).
 
@@ -83,7 +83,7 @@ GitHub Actions runs four jobs on every push to `main` and every pull request:
 | Frontend | `make web-check`: type-check, lint, vitest, production build |
 | Docker | both images build; the API image loads XGBoost and starts without a database, reporting it instead of crashing |
 
-`tests/` holds 115 pytest test functions (counted from `def test_`). The 17 marked `data` need the local data lakehouse: they skip on a clean clone and run locally with `make test`. The other 98 run in CI, including the 5 marked `db`; locally those use the database from `make db`. The frontend has 18 vitest tests. CI and the API image install the versions pinned in `constraints.txt`.
+`tests/` holds 118 pytest test functions (counted from `def test_`). The 17 marked `data` need the local data lakehouse: they skip on a clean clone and run locally with `make test`. The other 101 run in CI, including the 5 marked `db`; locally those use the database from `make db`. The frontend has 18 vitest tests. CI and the API image install the versions pinned in `constraints.txt`.
 
 ## Limits
 
@@ -92,7 +92,7 @@ GitHub Actions runs four jobs on every push to `main` and every pull request:
 - **Weak spots** ([model card](reports/model_card_v1.0.0.md)): players aged 32+ are over-valued (MdAPE 62.3% before recentering); players under €5M have MdAPE 131.4%, and the 80% interval covers 53.0% of them.
 - **Outside data hosts.** The pinned files come from third-party hosts that may remove them. `salimt/football-datasets` has no license, so its files are never committed.
 - **Injury details hidden by default.** Per-player injury totals and injury-named drivers are not published unless `EXPOSE_INJURY_DETAILS=true`. The model still uses injury history as an input. Whether the totals may be published at all (GDPR, and the source has no license) is an open question ([methodology](docs/methodology.md#data-and-licensing)).
-- **Local only.** No hosted demo and no authentication; what-ifs are limited to 60 a minute per client IP.
+- **Local only.** No hosted demo (the [hosting runbook](docs/hosting.md) has not been tried on a live host) and no authentication; what-ifs are limited to 60 a minute per client IP.
 - **Machine-dependent load numbers.** They come from one laptop run and vary.
 
 ## License

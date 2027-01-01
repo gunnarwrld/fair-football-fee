@@ -26,6 +26,8 @@ import numpy as np
 import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from pydantic_settings import SettingsError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -36,6 +38,7 @@ from src.api.deps import get_repo
 from src.api.main import create_app
 from src.api.repository import CurrentFeatures, PlayerHit, PlayerRow
 from src.api.runtime import ServingState
+from src.config import Settings, settings
 from src.features.engineer import MAIN_MODEL_FEATURES, SHRINKAGE_M0_MINUTES
 from src.features.whatif import INPUT_FEATURE, WHATIF_BOUNDS, ScenarioError, apply_scenario
 from src.ml.data import feature_frame
@@ -548,6 +551,47 @@ def test_forwarded_for_is_believed_only_from_a_trusted_proxy(api: Any) -> None:
     assert codes(proxied, [f"203.0.113.{i}" for i in range(6)]) == [200] * 6
     # ...and the proxy appends the real address, so entries a client prepends are ignored
     assert codes(proxied, [f"192.0.2.{i}, 203.0.113.50" for i in range(6)]) == [200] * 5 + [429]
+
+
+def test_a_hosted_cors_origin_replaces_the_local_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    assert Settings(_env_file=None).cors_origins == ["http://localhost:3000"]
+    monkeypatch.setenv("CORS_ORIGINS", '["https://fees.example.com"]')
+    hosted = Settings(_env_file=None).cors_origins
+    assert hosted == ["https://fees.example.com"]
+
+    monkeypatch.setattr(settings, "cors_origins", hosted)
+    client = TestClient(create_app())  # not entered: a preflight needs neither Postgres nor Redis
+
+    def allowed(origin: str) -> str | None:
+        r = client.options("/v1/valuations", headers={"Origin": origin, "Access-Control-Request-Method": "POST"})
+        return r.headers.get("Access-Control-Allow-Origin")
+
+    assert allowed("https://fees.example.com") == "https://fees.example.com"
+    assert allowed("http://localhost:3000") is None
+
+
+@pytest.mark.parametrize("value", [
+    '["*"]', '["https://*.example.com"]', '["https://fees.example.com/"]', '["https://fees.example.com/app"]',
+    '["fees.example.com"]', '["https://"]', '["https://Fees.example.com"]', '["null"]',
+    "https://fees.example.com", "https://a.example.com,https://b.example.com",
+])
+def test_an_unusable_or_wildcard_cors_origin_stops_the_start(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("CORS_ORIGINS", value)
+    with pytest.raises((ValidationError, SettingsError)):
+        Settings(_env_file=None)
+
+
+def test_the_hosted_env_example_is_valid_and_names_only_real_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = Path("docs/hosted.env.example").read_text(encoding="utf-8").splitlines()
+    env = dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+    read_by_uvicorn = {"WEB_CONCURRENCY", "FORWARDED_ALLOW_IPS"}
+    assert {name.lower() for name in env.keys() - read_by_uvicorn} <= Settings.model_fields.keys()
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    hosted = Settings(_env_file=None)
+    assert hosted.cors_origins == ["https://fees.example.com"]
+    assert "*" not in env["FORWARDED_ALLOW_IPS"]
 
 
 def test_retry_after_is_exposed_to_browser_clients(api: Any) -> None:
