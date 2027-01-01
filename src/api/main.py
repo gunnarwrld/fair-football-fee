@@ -55,7 +55,9 @@ def create_app(
             settings.redis_url, settings.redis_cache_ttl_seconds, settings.redis_lock_timeout_seconds,
             settings.redis_socket_timeout_seconds, settings.redis_retry_after_seconds,
         )
-        app.state.limiter = limiter or RateLimiter(app.state.cache, settings.rate_limit_per_minute)
+        app.state.limiter = limiter or RateLimiter(
+            app.state.cache, settings.rate_limit_per_minute, search_limit=settings.search_rate_limit_per_minute
+        )
         app.state.log_writer = log_writer or PredictionLogWriter(SessionLocal)
         yield
         app.state.cache.close()

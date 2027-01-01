@@ -55,14 +55,19 @@ RepoDep = Annotated[Repository, Depends(get_repo)]
 ExposeInjuryDep = Annotated[bool, Depends(get_expose_injury_details)]
 
 
-def rate_limit(request: Request) -> None:
-    limiter: RateLimiter = request.app.state.limiter
-    # The connecting address. Uvicorn replaces it with the client named in X-Forwarded-For only when the
-    # connection comes from FORWARDED_ALLOW_IPS (a trusted proxy), so a client can't pick its own bucket
-    allowed, retry_after = limiter.hit(request.client.host if request.client else "unknown")
-    if not allowed:
-        raise HTTPException(
-            status_code=429,
-            detail={"code": "rate_limited", "message": f"at most {limiter.limit} what-if requests per minute"},
-            headers={"Retry-After": str(retry_after)},
-        )
+def rate_limit_for(bucket: str) -> Callable[[Request], None]:
+    label = "searches" if bucket == "search" else "what-if requests"
+
+    def check(request: Request) -> None:
+        limiter: RateLimiter = request.app.state.limiter
+        # Uvicorn only accepts X-Forwarded-For from a trusted proxy.
+        allowed, retry_after = limiter.hit(request.client.host if request.client else "unknown", bucket)
+        if not allowed:
+            message = f"at most {limiter.limits[bucket]} {label} per minute"
+            raise HTTPException(
+                status_code=429,
+                detail={"code": "rate_limited", "message": message},
+                headers={"Retry-After": str(retry_after)},
+            )
+
+    return check

@@ -209,7 +209,7 @@
     "active_serving_scope_total": 536,
     "active_serving_scope_gb1": 525,
     "active_serving_scope_ec1": 11,
-    "policy": "Populate players.current_league_code with COALESCE(current_club_domestic_competition_id, last_valuation_league_code, 'UNKNOWN') to satisfy NOT NULL on historical players, but NEVER use players.current_league_code to define active API serving scope. Instead, active serving scope is defined exclusively by row existence in player_current_features (players with a valuation in the last ~12 months >= 2025-06-12, not retired/unattached, whose club's 2025 season league is GB1 or EC1): 525 GB1 players and 11 EC1 players (536 total). Live API serving is therefore effectively Premier League (97.9% GB1), while EC1 is primarily an historical evaluation-only OOD slice."
+    "policy": "These counts describe pre-ingestion candidates (97.9% GB1). The audit includes EC1 and can count players with fewer than 450 tracked minutes. The API requires GB1, at least 450 tracked minutes in the prior 365 days and a club confirmed by match data. See active_serving_scope in data/features/feature_manifest.json for the serving counts after filtering."
   },
   "appearance_coverage_by_year": [
     {

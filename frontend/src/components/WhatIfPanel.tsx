@@ -5,6 +5,7 @@ import { useId, useMemo, useState } from "react";
 import { ApiError, type InputName, type Inputs, type Scenario, type Valuation } from "@/lib/api";
 import { formatEur, formatPct, formatValue } from "@/lib/format";
 import { modelBoundsErrorMessage } from "@/lib/model-display";
+import { whatIfDisplay } from "@/lib/whatif-display";
 import { useDebounced, useModel, useWhatIf } from "@/lib/hooks";
 
 const CONTROLS: { name: InputName; label: string; step: number }[] = [
@@ -44,7 +45,7 @@ export function WhatIfPanel({ current }: { current: Valuation }) {
   const scenario = useMemo(() => toScenario(values, start), [values, start]);
   const debounced = useDebounced(scenario, 300);
   const { data, error, isLoading } = useWhatIf(current.player.id, debounced);
-  const active = Object.keys(debounced).length > 0;
+  const display = whatIfDisplay(scenario, debounced, data?.scenario, error);
   const bounds = model?.whatif_bounds;
   const boundsError = !bounds && modelError ? modelBoundsErrorMessage(modelError) : undefined;
 
@@ -114,9 +115,11 @@ export function WhatIfPanel({ current }: { current: Valuation }) {
       </div>
 
       <div aria-live="polite" className={`border-t border-border pt-4 transition-opacity ${isLoading ? "opacity-60" : ""}`}>
-        {!active ? (
+        {display === "idle" ? (
           <p className="text-sm text-ink-2">The estimate under your scenario appears here.</p>
-        ) : error ? (
+        ) : display === "pending" ? (
+          <p className="text-sm text-ink-2">Updating estimate…</p>
+        ) : display === "error" ? (
           <p role="alert" className="text-sm">
             <span aria-hidden="true">⚠ </span>
             {error instanceof ApiError
@@ -162,7 +165,7 @@ export function WhatIfPanel({ current }: { current: Valuation }) {
                     <tr key={name} className="border-t border-border">
                       <th scope="row" className="py-1.5 text-left font-normal">
                         {label}
-                        {!(name in debounced) && <span className="block text-xs text-ink-2">kept its per-minute rate</span>}
+                        {!(name in scenario) && <span className="block text-xs text-ink-2">kept its per-minute rate</span>}
                       </th>
                       <td className="tabular py-1.5 text-right text-ink-2">{formatValue(before)}</td>
                       <td className="tabular py-1.5 text-right font-semibold">{formatValue(after)}</td>

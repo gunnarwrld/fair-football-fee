@@ -18,7 +18,7 @@ from src.api.deps import (
     RepoDep,
     ServableStateDep,
     StateDep,
-    rate_limit,
+    rate_limit_for,
 )
 from src.api.runtime import ServingState
 from src.api.schemas import (
@@ -107,7 +107,10 @@ def model_info(state: StateDep) -> ModelOut:
     )
 
 
-@router.get("/players", response_model=PlayerSearchOut, responses={422: {"model": ErrorOut}})
+@router.get(
+    "/players", response_model=PlayerSearchOut, dependencies=[Depends(rate_limit_for("search"))],
+    responses={422: {"model": ErrorOut}, 429: {"model": ErrorOut}},
+)
 def search_players(
     repo: RepoDep,
     q: Annotated[str, Query(min_length=2, max_length=100, description="Part of a name; accents and case are ignored")],
@@ -144,7 +147,8 @@ def player_valuation(
 
 
 @router.post(
-    "/valuations", response_model=WhatIfOut, dependencies=[Depends(rate_limit)], responses={422: {"model": ErrorOut}}
+    "/valuations", response_model=WhatIfOut, dependencies=[Depends(rate_limit_for("whatif"))],
+    responses={422: {"model": ErrorOut}, 429: {"model": ErrorOut}},
 )
 def what_if(
     body: WhatIfIn,

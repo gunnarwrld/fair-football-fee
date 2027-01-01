@@ -1,3 +1,4 @@
+import type { ModelInfo } from "./api";
 import { formatValue } from "./format";
 
 export interface CoverageSummary {
@@ -33,4 +34,17 @@ export function injuryHistoryMessage(context: {
     return "Not in the injury source, so the model treats it as unknown.";
   }
   return `${formatValue(context.injury_days_12m)} days injured in the last 12 months, ${formatValue(context.injury_days_24m)} in the last 24 (${formatValue(context.injury_count_24m)} injuries).`;
+}
+
+export function intervalCaption(
+  level: number,
+  version: string,
+  model?: Pick<ModelInfo, "model_version" | "test_metrics">,
+): string {
+  const target = `The target is ${Math.round(level * 100)}% coverage.`;
+  if (!model || model.model_version !== version) return target;
+  const coverage = model.test_metrics.coverage as Record<string, CoverageSummary> | undefined;
+  const measured = displayCoverageForLevel(coverage, level)?.coverage.coverage;
+  if (typeof measured !== "number" || !Number.isFinite(measured) || measured < 0 || measured > 1) return target;
+  return `${target} The range covered ${(measured * 100).toFixed(1)}% of test valuations.`;
 }

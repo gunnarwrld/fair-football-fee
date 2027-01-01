@@ -244,15 +244,62 @@ def test_dead_redis_bypasses_and_the_breaker_stops_trying_until_retry() -> None:
     assert dead.calls > tried  # half-open: one new attempt after the retry window
 
 
-def test_rate_limiter_counts_per_minute_and_fails_open() -> None:
+def test_rate_limiter_counts_per_minute() -> None:
     clock = _Clock()
     limiter = RateLimiter(_cache(), limit_per_minute=3, clock=clock)
     assert [limiter.hit("1.2.3.4")[0] for _ in range(4)] == [True, True, True, False]
     assert limiter.hit("5.6.7.8")[0]
     clock.now += 60
     assert limiter.hit("1.2.3.4")[0]
-    assert RateLimiter(_cache(_DeadRedis()), limit_per_minute=1).hit("x")[0]
-    assert RateLimiter(_cache(_DeadRedis()), limit_per_minute=1).hit("x")[0]
+
+
+def test_rate_limit_fallback_is_bounded_and_recovers() -> None:
+    clock = _Clock()
+    cache = _cache(_DeadRedis(), clock)
+    limiter = RateLimiter(cache, 1, clock)
+    assert limiter.hit("x")[0]
+    assert not limiter.hit("x")[0]
+    for i in range(20_000):
+        assert limiter.hit(f"10.0.{i // 256}.{i % 256}")[0] == (i < 9999)
+    assert len(limiter._counts) == 10_000
+    assert not limiter.hit("x")[0]
+    clock.now += 60
+    assert limiter.hit("x")[0] and len(limiter._counts) == 1
+    cache.client = fakeredis.FakeRedis()
+    clock.now += 31
+    assert limiter.hit("x")[0]
+    assert not limiter.hit("x")[0]
+
+
+def test_rate_limit_fallback_survives_a_clock_that_steps_back() -> None:
+    clock = _Clock()
+    limiter = RateLimiter(_cache(_DeadRedis(), clock), 1, clock)
+    assert limiter.hit("x")[0]
+    clock.now -= 3600
+    assert limiter.hit("x")[0]
+    assert not limiter.hit("x")[0]
+
+
+@pytest.mark.parametrize("down", [False, True])
+def test_search_limit_is_independent_of_what_if(api: Any, down: bool) -> None:
+    if down:
+        api.cache.client = _DeadRedis()
+    api.client.app.state.limiter = RateLimiter(api.cache, 60, clock=lambda: 1000)
+    search = "/v1/players?q=fake"
+    payload = {"player_id": 1, "scenario": {"goals_last_12m": 5}}
+    for _ in range(120):
+        assert api.client.get(search).status_code == 200
+    r = api.client.get(search, headers={"X-Forwarded-For": "192.0.2.1"})
+    assert r.status_code == 429 and r.headers["Retry-After"] == "20"
+    assert "120 searches" in r.json()["detail"]["message"]
+    for _ in range(60):
+        assert api.client.post("/v1/valuations", json=payload).status_code == 200
+    assert api.client.post("/v1/valuations", json=payload).status_code == 429
+    assert api.client.get(search).status_code == 429
+    health = api.client.get("/v1/health")
+    assert health.status_code == 200
+    if down:
+        assert health.json()["status"] == "degraded"
 
 
 # ----------------------------------------------------------------------------- API contract
@@ -528,7 +575,7 @@ def test_what_if_is_rate_limited_per_client(api: Any) -> None:
     assert codes == [200] * 5 + [429]
     r = api.client.post("/v1/valuations", json=payload)
     assert r.json()["detail"]["code"] == "rate_limited" and 0 < int(r.headers["Retry-After"]) <= 60
-    assert api.client.get("/v1/players/1/valuation").status_code == 200  # GETs are not limited
+    assert api.client.get("/v1/players/1/valuation").status_code == 200  # individual valuations are not limited
 
 
 def _served_by_uvicorn(app: Any, peer: str, forwarded_allow_ips: str) -> TestClient:

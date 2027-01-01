@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Load test of the API container: `make loadtest`. Needs `make db` and `make register` first.
 #
-# 1. (Re)starts the API container with the per-IP what-if limit lifted: k6 is a single client (one IP),
+# 1. (Re)starts the API container with both per-IP limits lifted: k6 is a single client (one IP),
 #    and this measures the API's capacity, not the limiter (tests/test_phase5_api.py covers that).
 # 2. Runs loadtest/api.js three times, 60 s each:
 #      redis_up          the target load, Redis running                 -> everything fast
@@ -24,7 +24,7 @@ restore() {
 }
 trap restore EXIT
 
-RATE_LIMIT_PER_MINUTE=1000000 docker compose --profile app up -d --build --wait api || exit 1
+SEARCH_RATE_LIMIT_PER_MINUTE=0 RATE_LIMIT_PER_MINUTE=0 docker compose --profile app up -d --build --wait api || exit 1
 # The serving settings as the container sees them, recorded in each run's JSON for the report
 api_config=$(docker exec fff-api python -c '
 import json, os

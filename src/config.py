@@ -29,7 +29,8 @@ class Settings(BaseSettings):
     artifacts_dir: Path = Path("artifacts")
 
     api_v1_prefix: str = "/v1"
-    # Per client IP, applied to POST /v1/valuations only (the one path a client can make uncacheable)
+    # Separate limits per client IP. Nonpositive values disable the corresponding limit.
+    search_rate_limit_per_minute: int = 120
     rate_limit_per_minute: int = 60
     # Per worker: past this many requests in flight, answer 503 at once instead of growing a queue
     max_concurrent_requests: int = 16

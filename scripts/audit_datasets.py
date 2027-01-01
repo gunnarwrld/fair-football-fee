@@ -11,8 +11,10 @@ SQL definitions in `src.data.pit_sql`, and writes:
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import duckdb
@@ -23,7 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data.ingest import verify_and_hash_raw_sources
+from src.data.ingest import sha256_file, verify_and_hash_raw_sources
 from src.data.pit_sql import (
     INACTIVE_CLUB_IDS,
     INACTIVE_CLUB_NAMES,
@@ -42,7 +44,7 @@ AUDIT_JSON_PATH = Path("data/raw/audit_summary.json")
 
 
 def ensure_sources_present() -> dict[str, dict[str, Any]]:
-    """Download raw source files only if missing, then verify SHA-256 pins."""
+    """Replace missing or undersized sources only after verifying their SHA-256 pins."""
     DCARIBOU_DIR.mkdir(parents=True, exist_ok=True)
     SALIMT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -58,11 +60,23 @@ def ensure_sources_present() -> dict[str, dict[str, Any]]:
             for rel_path, meta in missing:
                 dest = RAW_SOURCES_DIR / rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with client.stream("GET", meta["url"]) as resp:
-                    resp.raise_for_status()
-                    with dest.open("wb") as fh:
-                        for chunk in resp.iter_bytes(chunk_size=1024 * 256):
-                            fh.write(chunk)
+                temp = None
+                try:
+                    with NamedTemporaryFile(dir=dest.parent, delete=False) as fh:
+                        temp = Path(fh.name)
+                        with client.stream("GET", meta["url"]) as resp:
+                            resp.raise_for_status()
+                            for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                                fh.write(chunk)
+                    actual = sha256_file(temp)
+                    if actual != meta["sha256"]:
+                        raise ValueError(
+                            f"SHA-256 mismatch for pinned source {rel_path}: expected {meta['sha256']}, got {actual}"
+                        )
+                    os.replace(temp, dest)
+                finally:
+                    if temp is not None:
+                        temp.unlink(missing_ok=True)
 
     return verify_and_hash_raw_sources(RAW_SOURCES_DIR, enforce_pins=True)
 
@@ -130,6 +144,22 @@ def _register_csv_view_and_count_rejects(
     ).fetchall()[0][0]
     rejects = int(con.sql("SELECT COUNT(*) FROM reject_errors").fetchall()[0][0]) if has_rej else 0
     return {"rows_read": rows_read, "csv_reject_count": rejects}
+
+
+def candidate_scope(total: int, gb1: int, ec1: int) -> dict[str, Any]:
+    """Keep the original JSON keys for readers of earlier audits."""
+    share = f" ({gb1 / total:.1%} GB1)" if total else ""
+    return {
+        "active_serving_scope_total": total,
+        "active_serving_scope_gb1": gb1,
+        "active_serving_scope_ec1": ec1,
+        "policy": (
+            f"These counts describe pre-ingestion candidates{share}. The audit includes EC1 and can count "
+            "players with fewer than 450 tracked minutes. The API requires GB1, at least 450 tracked minutes "
+            "in the prior 365 days and a club confirmed by match data. See active_serving_scope in "
+            "data/features/feature_manifest.json for the serving counts after filtering."
+        ),
+    }
 
 
 def run_duckdb_audit() -> dict[str, Any]:
@@ -297,7 +327,7 @@ def run_duckdb_audit() -> dict[str, Any]:
         for r in pos_dist_rows
     ]
 
-    # 3. Players with no current club or league & Active Serving Scope (player_current_features)
+    # 3. Players with no current club or league & pre-ingestion candidates
     missing_club_row = con.sql("""
         SELECT
             COUNT(*) AS total_players,
@@ -310,7 +340,7 @@ def run_duckdb_audit() -> dict[str, Any]:
         FROM dc_players
     """).fetchall()[0]
 
-    serving_scope_row = con.sql(f"""
+    candidate_row = con.sql(f"""
         WITH tc_players AS (
             SELECT DISTINCT tm_player_id FROM clean_target_valuations
         ),
@@ -381,20 +411,7 @@ def run_duckdb_audit() -> dict[str, Any]:
         "null_club_id": missing_club_row[1],
         "null_domestic_comp_id": missing_club_row[2],
         "inactive_or_unattached": missing_club_row[3],
-        "active_serving_scope_total": serving_scope_row[0],
-        "active_serving_scope_gb1": serving_scope_row[1],
-        "active_serving_scope_ec1": serving_scope_row[2],
-        "policy": (
-            "Populate players.current_league_code with COALESCE(current_club_domestic_competition_id, "
-            "last_valuation_league_code, 'UNKNOWN') to satisfy NOT NULL on historical players, "
-            "but NEVER use players.current_league_code to define active API serving scope. "
-            "Instead, active serving scope is defined exclusively by row existence in "
-            "player_current_features (players with a valuation in the last ~12 months >= 2025-06-12, "
-            "not retired/unattached, whose club's 2025 season league is GB1 or EC1): "
-            f"{serving_scope_row[1]:,} GB1 players and {serving_scope_row[2]:,} EC1 players "
-            f"({serving_scope_row[0]:,} total). Live API serving is therefore effectively Premier League "
-            "(97.9% GB1), while EC1 is primarily an historical evaluation-only OOD slice."
-        ),
+        **candidate_scope(*candidate_row),
     }
 
     # 4. Appearance coverage by year (dcaribou/appearances.csv.gz)
@@ -840,10 +857,10 @@ def write_markdown_report(summary: dict[str, Any]) -> None:
 
     lines.extend([
         "",
-        "### 4.2 Missing Club / League & Active Serving Scope (`player_current_features`)",
+        "### 4.2 Missing Club / League & Pre-ingestion Candidates",
         f"- Total `dcaribou` players: **{mc['total_players']:,}**",
         f"- `current_club_domestic_competition_id IS NULL`: **{mc['null_domestic_comp_id']:,}** (retired, free agents, or non-headline clubs)",
-        f"- **Active Supported Serving Scope (`player_current_features` rows)**: **{mc['active_serving_scope_total']:,}** players (`GB1`: **{mc['active_serving_scope_gb1']:,}**, `EC1`: **{mc['active_serving_scope_ec1']:,}**)",
+        f"- **Pre-ingestion candidates**: **{mc['active_serving_scope_total']:,}** players (`GB1`: **{mc['active_serving_scope_gb1']:,}**, `EC1`: **{mc['active_serving_scope_ec1']:,}**)",
         f"- **Policy**: {mc['policy']}",
         "",
         "### 4.3 Valuation Cleaning Drop Log",
@@ -876,7 +893,7 @@ def write_markdown_report(summary: dict[str, Any]) -> None:
 
     lines.extend([
         "",
-        f"> **Note on `EC1` Survivorship OOD Slice & Live Serving Scope**: With **{vcl['clean_ec1_valuations']:,} Tier-1 valuations across {vcl['clean_ec1_players']:,} players at {vcl['clean_ec1_clubs']:,} clubs** historically, and only **{mc['active_serving_scope_ec1']:,} active `EC1` players** vs. **{mc['active_serving_scope_gb1']:,} active `GB1` players** in `player_current_features`, live API serving is effectively Premier League (`GB1`), while `EC1` is an historical evaluation-only out-of-distribution (OOD) slice of Ecuador-stage valuations for players who reached Transfermarkt-tracked clubs. Phase 3 reports player-level block bootstrap confidence intervals on the `{splits['test']['ec1_vals']:,}` test-split `EC1` valuations.",
+        f"> **EC1 survivorship bias**: The audit found **{vcl['clean_ec1_valuations']:,} Tier-1 valuations across {vcl['clean_ec1_players']:,} players at {vcl['clean_ec1_clubs']:,} clubs**. These Ecuador records come from players who reached Transfermarkt-tracked clubs. The model excludes EC1 from training, evaluation and serving.",
         "",
         "### Temporal Split Cutoffs & Computed Row Counts",
         "| Split | Cycles | Min Valuation Date | Max Valuation Date | Total Valuations | `GB1` Valuations | `EC1` Valuations | `EC1` Players |",

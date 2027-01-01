@@ -3,7 +3,7 @@
 Redis is an optimization, never a dependency. Every Redis error is caught; the breaker then skips
 Redis for `retry_after_seconds`, so a dead Redis costs at most one short timeout per window instead
 of one per request. The cache falls back to computing the answer (`X-Cache: BYPASS`) and the rate
-limiter lets requests through (fail-open).
+limiter counts locally in each worker.
 """
 
 from __future__ import annotations
@@ -146,26 +146,48 @@ class RedisCache:
 
 
 class RateLimiter:
-    """Fixed one-minute window per identity, stored in the same Redis; fails open."""
+    """Fixed one-minute windows per bucket and address, shared while Redis is up."""
 
-    def __init__(self, cache: RedisCache, limit_per_minute: int, clock: Callable[[], float] = time.time):
+    def __init__(
+        self, cache: RedisCache, limit_per_minute: int, clock: Callable[[], float] = time.time,
+        *, search_limit: int = 120,
+    ):
         self.cache = cache
-        self.limit = limit_per_minute
+        self.limits = {"whatif": limit_per_minute, "search": search_limit}
         self.clock = clock
+        self._lock = threading.Lock()
+        self._minute = -1
+        self._counts: dict[str, int] = {}
 
-    def hit(self, identity: str) -> tuple[bool, int]:
-        """Count one request; return (allowed, seconds until the window resets)."""
+    def hit(self, identity: str, bucket: str = "whatif") -> tuple[bool, int]:
+        """Return whether to allow the request and seconds until reset."""
+        limit = self.limits[bucket]
+        if limit <= 0:
+            return True, 0
         now = self.clock()
+        minute = int(now // 60)
         retry_after = 60 - int(now % 60)
-        if self.limit <= 0 or not self.cache.available():
-            return True, retry_after
-        key = f"ratelimit:{identity}:{int(now // 60)}"
+        key = f"ratelimit:{bucket}:{identity}:{minute}"
+        if self.cache.available():
+            try:
+                pipe = self.cache.client.pipeline()
+                pipe.incr(key)
+                pipe.expire(key, 61)
+                return int(pipe.execute()[0]) <= limit, retry_after
+            except Exception as exc:  # noqa: BLE001 - any client failure must use the local counter
+                self.cache.trip(exc)
         try:
-            pipe = self.cache.client.pipeline()
-            pipe.incr(key)
-            pipe.expire(key, 61)
-            count = int(pipe.execute()[0])
-        except RedisError as exc:
-            self.cache.trip(exc)
-            return True, retry_after
-        return count <= self.limit, retry_after
+            with self._lock:
+                if minute != self._minute:  # also when the clock steps back
+                    self._counts.clear()
+                    self._minute = minute
+                # Reject new keys until reset so address churn cannot evict blocked clients.
+                count = self._counts.get(key, 0)
+                if not count and len(self._counts) >= 10_000:
+                    return False, retry_after
+                if count >= limit:
+                    return False, retry_after
+                self._counts[key] = count + 1
+        except Exception:
+            log.exception("Local rate counter unavailable")
+        return True, retry_after

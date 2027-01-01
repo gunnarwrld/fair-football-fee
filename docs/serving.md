@@ -22,9 +22,11 @@ The API image holds code and serving libraries only, installed at the versions i
 
 ## Cache
 
-Valuations use cache-aside in Redis, with a singleflight lock so that concurrent misses compute once (`X-Cache: HIT`, `MISS` or `BYPASS`). Cache keys include the model version, the data version, the response schema version and whether injury details are shown, so a new model, deploy or injury-display flag never reads old entries. Redis is an optimization, never a dependency: any Redis error gives an uncached answer, and a circuit breaker skips Redis for 30 s. The what-if rate limiter fails open.
+Valuations use cache-aside in Redis, with a singleflight lock so that concurrent misses compute once (`X-Cache: HIT`, `MISS` or `BYPASS`). Cache keys include the model version, the data version, the response schema version and whether injury details are shown, so a new model, deploy or injury-display flag never reads old entries. Redis is an optimization, never a dependency: any Redis error gives an uncached answer, and a circuit breaker skips Redis for 30 s.
 
-Tests: `test_cache_aside_computes_once_then_hits`, `test_concurrent_misses_compute_once_singleflight`, `test_dead_redis_bypasses_and_the_breaker_stops_trying_until_retry`, `test_rate_limiter_counts_per_minute_and_fails_open`, `test_a_new_model_version_never_reads_old_cache_entries`.
+Each IP gets 120 searches (`SEARCH_RATE_LIMIT_PER_MINUTE`) and 60 what-ifs (`RATE_LIMIT_PER_MINUTE`) per clock minute by default. Set either to zero or less to disable it. A burst across a minute boundary can use twice the limit. Without Redis each worker counts separately, so the ceiling per minute is the limit times the number of workers. Each worker keeps at most 10,000 address and endpoint pairs. When full, it rejects new pairs until the next minute. When Redis recovers, its counters apply again. A refusal returns 429 with `Retry-After` in seconds. Health checks are exempt.
+
+Tests: `test_cache_aside_computes_once_then_hits`, `test_concurrent_misses_compute_once_singleflight`, `test_dead_redis_bypasses_and_the_breaker_stops_trying_until_retry`, `test_rate_limit_fallback_is_bounded_and_recovers`, `test_a_new_model_version_never_reads_old_cache_entries`.
 
 ## Bounded work
 

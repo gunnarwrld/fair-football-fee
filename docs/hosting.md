@@ -23,9 +23,10 @@ Start from [`hosted.env.example`](hosted.env.example). A test checks that the fi
 |---|---|---|---|
 | `DATABASE_URL` | Yes | Postgres on `localhost:5433` | `/v1/health` answers 503 with `database unreachable`, and no valuation is served. Keep the `postgresql+psycopg://` prefix, and add `?sslmode=require` when the database is reached over a network you don't control |
 | `CORS_ORIGINS` | Yes | `["http://localhost:3000"]` | The browser blocks every answer to the hosted UI |
-| `FORWARDED_ALLOW_IPS` | Yes, behind a proxy | `127.0.0.1` | All users share one what-if limit, because each request seems to come from the proxy |
-| `REDIS_URL` | Advised | `redis://localhost:6379/0` | The API still answers, but computes every valuation (`X-Cache: BYPASS`) and **does not limit what-ifs**. Use `rediss://` for TLS |
+| `FORWARDED_ALLOW_IPS` | Yes, behind a proxy | `127.0.0.1` | All users share the same search and what-if limits, because each request seems to come from the proxy |
+| `REDIS_URL` | Advised | `redis://localhost:6379/0` | The API still answers, but computes every valuation (`X-Cache: BYPASS`) and counts searches and what-ifs separately in each worker. Use `rediss://` for TLS |
 | `WEB_CONCURRENCY` | No | 2 (set in the image) | Number of worker processes. Each one loads the model and has its own connection pool |
+| `SEARCH_RATE_LIMIT_PER_MINUTE` | No | 120 | Searches per minute and client address |
 | `RATE_LIMIT_PER_MINUTE` | No | 60 | What-ifs per minute and client address |
 | `MAX_CONCURRENT_REQUESTS` | No | 16 | Requests at once per worker, before a 503 `busy` |
 | `DB_POOL_TIMEOUT_SECONDS` | No | 2 | Wait for a database connection, before a 503 `busy` |
@@ -77,7 +78,7 @@ Steps 2 and 3 need a computer with the project set up and `make pipeline` and `m
 
 - `GET /v1/health` answers 200 with `"status": "ok"`. `degraded` means that Redis is missing. A 503 lists the reasons in `problems`.
 - The UI's search and one valuation work in a browser, with no CORS error in its console.
-- The limit counts each caller, not the proxy. Send 61 what-ifs within one clock minute from one connection: the last one is 429. A phone on another network still gets 200. If it also gets 429, `FORWARDED_ALLOW_IPS` is wrong.
+- The limit counts each caller, not the proxy. With Redis up and default limits, send 61 what-ifs within one clock minute from one connection: the last one is 429. A phone on another network still gets 200. If it also gets 429, `FORWARDED_ALLOW_IPS` is wrong.
 
 Use `/v1/health` to decide whether to send traffic, not to restart the container. It also answers 503 when the database is away, which a restart doesn't solve.
 
