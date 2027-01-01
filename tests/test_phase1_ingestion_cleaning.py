@@ -1,15 +1,59 @@
+import hashlib
 import json
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 
 import duckdb
+import httpx
 import pytest
 
+from scripts import audit_datasets as audit
+from src.data import ingest
 from src.data.clean import normalize_player_name, run_cleaning_pipeline
 from src.data.pit_sql import PINNED_SOURCES, SALIMT_PROFILES_SNAPSHOT_DATE
 
 RAW_DIR = Path("data/raw")
 CLEAN_DIR = Path("data/clean")
+
+
+@pytest.mark.parametrize("failure", ["interrupted", "mismatch"])
+def test_audit_download_preserves_destination_and_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    valid = b"v" * 300_000
+    source = "dcaribou/sample.csv"
+    dest = tmp_path / source
+    pins = {source: {"url": "https://example.invalid/sample", "sha256": hashlib.sha256(valid).hexdigest()}}
+    monkeypatch.setattr(audit, "RAW_SOURCES_DIR", tmp_path)
+    monkeypatch.setattr(audit, "DCARIBOU_DIR", dest.parent)
+    monkeypatch.setattr(audit, "SALIMT_DIR", tmp_path / "salimt")
+    monkeypatch.setattr(audit, "PINNED_SOURCES", pins)
+    monkeypatch.setattr(ingest, "PINNED_SOURCES", pins)
+
+    def interrupted() -> Iterator[bytes]:
+        yield valid[:270_000]
+        raise httpx.ReadError("connection lost")
+
+    responses = iter([interrupted() if failure == "interrupted" else b"x" * len(valid), valid])
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=next(responses)))
+    client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: client(transport=transport, **kwargs))
+    if failure == "mismatch":
+        dest.parent.mkdir()
+        dest.write_bytes(b"old")
+        with pytest.raises(ValueError, match="SHA-256 mismatch"):
+            audit.ensure_sources_present()
+        assert dest.read_bytes() == b"old"
+    else:
+        with pytest.raises(httpx.ReadError):
+            audit.ensure_sources_present()
+        assert not dest.exists()
+    assert set(dest.parent.iterdir()) == ({dest} if dest.exists() else set())
+
+    assert audit.ensure_sources_present()[source]["pin_verified"]
+    assert dest.read_bytes() == valid
+    assert list(dest.parent.iterdir()) == [dest]
 
 
 def test_normalize_player_name_strips_diacritics_and_punctuation() -> None:

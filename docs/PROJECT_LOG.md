@@ -164,3 +164,8 @@ Results: `reports/phase4_explain_intervals.md` and `reports/model_card_v1.0.0.md
 
 ## Personal data
 - Per-player injury totals and injury-named drivers are hidden by default (`EXPOSE_INJURY_DETAILS=false`). The model still uses aggregated injury features; serving rows are unchanged. Hidden injury drivers drop out of the published top 5 and their effect falls into the other-drivers line, so the displayed identity still multiplies back to the estimate. Cache keys include the response schema (`s3`) and whether injury details are shown, so a flag change cannot reuse the other payload. GDPR and licence questions for the unlicensed injury source remain open; this note records that they are unresolved, not a legal conclusion.
+
+## Serving and audit fixes (2027-01-01)
+- Searches and what-ifs have separate per-IP limits. Each worker counts locally during Redis outages. Schema s4 documents 429 responses.
+- Slider results must match the current inputs. The chart separates the target from measured test coverage for the same model.
+- The audit counts candidates before the minutes filter. Downloads replace source files only after the pinned hash matches.

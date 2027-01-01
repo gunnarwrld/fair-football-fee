@@ -11,8 +11,10 @@ SQL definitions in `src.data.pit_sql`, and writes:
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 import duckdb
@@ -23,7 +25,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.data.ingest import verify_and_hash_raw_sources
+from src.data.ingest import sha256_file, verify_and_hash_raw_sources
 from src.data.pit_sql import (
     INACTIVE_CLUB_IDS,
     INACTIVE_CLUB_NAMES,
@@ -42,7 +44,7 @@ AUDIT_JSON_PATH = Path("data/raw/audit_summary.json")
 
 
 def ensure_sources_present() -> dict[str, dict[str, Any]]:
-    """Download raw source files only if missing, then verify SHA-256 pins."""
+    """Replace missing or undersized sources only after verifying their SHA-256 pins."""
     DCARIBOU_DIR.mkdir(parents=True, exist_ok=True)
     SALIMT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -58,11 +60,23 @@ def ensure_sources_present() -> dict[str, dict[str, Any]]:
             for rel_path, meta in missing:
                 dest = RAW_SOURCES_DIR / rel_path
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with client.stream("GET", meta["url"]) as resp:
-                    resp.raise_for_status()
-                    with dest.open("wb") as fh:
-                        for chunk in resp.iter_bytes(chunk_size=1024 * 256):
-                            fh.write(chunk)
+                temp = None
+                try:
+                    with NamedTemporaryFile(dir=dest.parent, delete=False) as fh:
+                        temp = Path(fh.name)
+                        with client.stream("GET", meta["url"]) as resp:
+                            resp.raise_for_status()
+                            for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                                fh.write(chunk)
+                    actual = sha256_file(temp)
+                    if actual != meta["sha256"]:
+                        raise ValueError(
+                            f"SHA-256 mismatch for pinned source {rel_path}: expected {meta['sha256']}, got {actual}"
+                        )
+                    os.replace(temp, dest)
+                finally:
+                    if temp is not None:
+                        temp.unlink(missing_ok=True)
 
     return verify_and_hash_raw_sources(RAW_SOURCES_DIR, enforce_pins=True)
 
