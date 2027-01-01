@@ -271,6 +271,15 @@ def test_rate_limit_fallback_is_bounded_and_recovers() -> None:
     assert not limiter.hit("x")[0]
 
 
+def test_rate_limit_fallback_survives_a_clock_that_steps_back() -> None:
+    clock = _Clock()
+    limiter = RateLimiter(_cache(_DeadRedis(), clock), 1, clock)
+    assert limiter.hit("x")[0]
+    clock.now -= 3600
+    assert limiter.hit("x")[0]
+    assert not limiter.hit("x")[0]
+
+
 @pytest.mark.parametrize("down", [False, True])
 def test_search_limit_is_independent_of_what_if(api: Any, down: bool) -> None:
     if down:

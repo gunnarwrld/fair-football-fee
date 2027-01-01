@@ -48,7 +48,8 @@ export function IntervalChart({ v }: { v: Valuation }) {
           How sure is the estimate?
         </h2>
         <p className="text-sm text-ink-2">
-          {intervalCaption(inner.level, v.model_version, model)}
+          {intervalCaption(inner.level, v.model_version, model)} The range is wider for players the model rates well
+          below the league median, because their values are harder to predict.
         </p>
       </div>
 

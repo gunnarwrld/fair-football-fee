@@ -178,12 +178,12 @@ class RateLimiter:
                 self.cache.trip(exc)
         try:
             with self._lock:
-                if minute > self._minute:
+                if minute != self._minute:  # also when the clock steps back
                     self._counts.clear()
                     self._minute = minute
                 # Reject new keys until reset so address churn cannot evict blocked clients.
                 count = self._counts.get(key, 0)
-                if minute < self._minute or (not count and len(self._counts) >= 10_000):
+                if not count and len(self._counts) >= 10_000:
                     return False, retry_after
                 if count >= limit:
                     return False, retry_after

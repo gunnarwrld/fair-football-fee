@@ -32,7 +32,7 @@ from src.ml.predictor import Valuation
 TOP_DRIVERS = 5
 # Part of every cache key: bump it whenever the response shape changes, so a deploy never parses
 # JSON cached by the previous version (keys also carry the model and data versions)
-RESPONSE_SCHEMA = "s4"
+RESPONSE_SCHEMA = "s3"
 # Named injury drivers: hidden from the published top 5 unless a deployment opts in
 INJURY_DRIVER_FEATURES = frozenset({
     "injury_days_12m", "injury_days_24m", "injury_count_12m", "injury_count_24m",
