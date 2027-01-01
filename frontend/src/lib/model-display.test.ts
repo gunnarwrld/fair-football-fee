@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { displayCoverageForLevel, injuryHistoryMessage, modelBoundsErrorMessage } from "./model-display";
+import { displayCoverageForLevel, intervalCaption, injuryHistoryMessage, modelBoundsErrorMessage } from "./model-display";
 
 describe("displayCoverageForLevel", () => {
   it("selects the configured display interval instead of the first object entry", () => {
@@ -61,5 +61,20 @@ describe("injuryHistoryMessage", () => {
         injury_count_24m: null,
       }),
     ).toBe("Injury details are not shown in this deployment. The model still uses injury history as an input.");
+  });
+});
+
+describe("intervalCaption", () => {
+  const model = { model_version: "v1", test_metrics: { coverage: { "0.8": { coverage: 0.77 } } } };
+
+  it("distinguishes the target from measured coverage of valuations", () => {
+    expect(intervalCaption(0.8, "v1", model)).toBe("The target is 80% coverage. The range covered 77.0% of test valuations.");
+  });
+
+  it("reports only the target without matching measurements", () => {
+    expect(intervalCaption(0.8, "v1")).toBe("The target is 80% coverage.");
+    expect(intervalCaption(0.8, "v2", model)).toBe("The target is 80% coverage.");
+    expect(intervalCaption(0.9, "v1", model)).toBe("The target is 90% coverage.");
+    expect(intervalCaption(0.8, "v1", { ...model, test_metrics: {} })).toBe("The target is 80% coverage.");
   });
 });

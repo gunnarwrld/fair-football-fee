@@ -5,6 +5,8 @@ import { useState } from "react";
 import type { Valuation } from "@/lib/api";
 import { niceTicks, position } from "@/lib/charts";
 import { formatEur } from "@/lib/format";
+import { useModel } from "@/lib/hooks";
+import { intervalCaption } from "@/lib/model-display";
 
 interface Tip {
   text: string;
@@ -19,6 +21,7 @@ interface Tip {
  */
 export function IntervalChart({ v }: { v: Valuation }) {
   const [tip, setTip] = useState<Tip | null>(null);
+  const { data: model } = useModel();
   const inner = v.interval;
   const outer = [...v.intervals].sort((a, b) => b.level - a.level)[0] ?? inner;
   const market = v.market_value?.value_eur;
@@ -45,9 +48,7 @@ export function IntervalChart({ v }: { v: Valuation }) {
           How sure is the estimate?
         </h2>
         <p className="text-sm text-ink-2">
-          In the season the model never saw, the real value fell inside the {pctLevel(inner.level)} range for roughly{" "}
-          {pctLevel(inner.level)} of players. The range is wider for players the model rates well below the league
-          median, because their values are harder to predict.
+          {intervalCaption(inner.level, v.model_version, model)}
         </p>
       </div>
 
