@@ -40,6 +40,10 @@ def get_log_writer(request: Request) -> Callable[[dict[str, Any]], None]:
     return request.app.state.log_writer
 
 
+def get_expose_injury_details(request: Request) -> bool:
+    return bool(request.app.state.expose_injury_details)
+
+
 def get_repo(db: Annotated[Session, Depends(get_db)]) -> Repository:
     return Repository(db)
 
@@ -48,6 +52,7 @@ ServableStateDep = Annotated[ServingState, Depends(get_servable_state)]
 CacheDep = Annotated[RedisCache, Depends(get_cache)]
 LogWriterDep = Annotated[Callable[[dict[str, Any]], None], Depends(get_log_writer)]
 RepoDep = Annotated[Repository, Depends(get_repo)]
+ExposeInjuryDep = Annotated[bool, Depends(get_expose_injury_details)]
 
 
 def rate_limit(request: Request) -> None:

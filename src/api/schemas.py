@@ -73,9 +73,14 @@ class InputsOut(BaseModel):
 class ContextOut(BaseModel):
     """Shown read-only: none of these can be changed in a what-if."""
 
-    injury_days_12m: float | None = Field(description="None when the player isn't in the injury source")
+    injury_days_12m: float | None = Field(
+        description="None when this deployment hides injury details, or when the player isn't in the injury source"
+    )
     injury_days_24m: float | None
     injury_count_24m: float | None
+    injury_details_shown: bool = Field(
+        description="False when this deployment hides per-player injury totals and injury drivers"
+    )
     contract_expires_at: date | None = Field(description="Current contract end; not a model feature")
 
 

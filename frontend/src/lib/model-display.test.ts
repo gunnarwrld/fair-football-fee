@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { displayCoverageForLevel, modelBoundsErrorMessage } from "./model-display";
+import { displayCoverageForLevel, injuryHistoryMessage, modelBoundsErrorMessage } from "./model-display";
 
 describe("displayCoverageForLevel", () => {
   it("selects the configured display interval instead of the first object entry", () => {
@@ -18,5 +18,48 @@ describe("modelBoundsErrorMessage", () => {
     expect(modelBoundsErrorMessage(new Error("API unavailable"))).toBe(
       "What-if controls are unavailable because model bounds could not be loaded. API unavailable",
     );
+  });
+});
+
+describe("injuryHistoryMessage", () => {
+  it("hides injury totals when this deployment does not show them", () => {
+    expect(
+      injuryHistoryMessage({
+        injury_details_shown: false,
+        injury_days_12m: 18,
+        injury_days_24m: 40,
+        injury_count_24m: 3,
+      }),
+    ).toBe("Injury details are not shown in this deployment. The model still uses injury history as an input.");
+  });
+
+  it("shows the recorded totals when injury details are shown", () => {
+    expect(
+      injuryHistoryMessage({
+        injury_details_shown: true,
+        injury_days_12m: 18,
+        injury_days_24m: 40,
+        injury_count_24m: 3,
+      }),
+    ).toBe("18 days injured in the last 12 months, 40 in the last 24 (3 injuries).");
+  });
+
+  it("says the player is missing from the injury source only when details are shown and values are null", () => {
+    expect(
+      injuryHistoryMessage({
+        injury_details_shown: true,
+        injury_days_12m: null,
+        injury_days_24m: null,
+        injury_count_24m: null,
+      }),
+    ).toBe("Not in the injury source, so the model treats it as unknown.");
+    expect(
+      injuryHistoryMessage({
+        injury_details_shown: false,
+        injury_days_12m: null,
+        injury_days_24m: null,
+        injury_count_24m: null,
+      }),
+    ).toBe("Injury details are not shown in this deployment. The model still uses injury history as an input.");
   });
 });

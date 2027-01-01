@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     # A JSON list of exact browser origins, for example ["https://fees.example.com"]
     cors_origins: list[str] = ["http://localhost:3000"]
     log_level: str = "INFO"
+    # Per-player injury totals and injury drivers stay unpublished unless a deployment opts in
+    expose_injury_details: bool = False
 
     @field_validator("cors_origins")
     @classmethod

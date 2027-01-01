@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useEffect } from "react";
 
 import { ApiError, type Valuation } from "@/lib/api";
-import { formatDate, formatEur, formatPct, formatValue } from "@/lib/format";
+import { formatDate, formatEur, formatPct } from "@/lib/format";
 import { useValuation } from "@/lib/hooks";
+import { injuryHistoryMessage } from "@/lib/model-display";
 
 import { DriverChart } from "./DriverChart";
 import { IntervalChart } from "./IntervalChart";
@@ -104,7 +105,6 @@ function Headline({ v }: { v: Valuation }) {
 
 function ReadOnlyContext({ v }: { v: Valuation }) {
   const c = v.context;
-  const hasInjuryData = c.injury_days_12m !== null && c.injury_days_12m !== undefined;
   return (
     <section aria-labelledby="context-heading" className="space-y-3">
       <h2 id="context-heading" className="text-lg font-semibold">
@@ -113,11 +113,7 @@ function ReadOnlyContext({ v }: { v: Valuation }) {
       <dl className="grid gap-4 text-sm sm:grid-cols-2">
         <div className="space-y-1">
           <dt className="font-medium">Injury history</dt>
-          <dd className="text-ink-2">
-            {hasInjuryData
-              ? `${formatValue(c.injury_days_12m)} days injured in the last 12 months, ${formatValue(c.injury_days_24m)} in the last 24 (${formatValue(c.injury_count_24m)} injuries).`
-              : "Not in the injury source, so the model treats it as unknown."}
-          </dd>
+          <dd className="text-ink-2">{injuryHistoryMessage(c)}</dd>
           <dd className="text-xs text-ink-2">
             Injury days mostly tell the model why a player&apos;s minutes are low, so changing them on their own gives
             misleading answers.

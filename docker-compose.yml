@@ -50,6 +50,7 @@ services:
       WEB_CONCURRENCY: ${API_WORKERS:-2}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
       MAX_CONCURRENT_REQUESTS: ${MAX_CONCURRENT_REQUESTS:-16}
+      EXPOSE_INJURY_DETAILS: ${EXPOSE_INJURY_DETAILS:-false}
       # The UI's address as the browser sees it: a JSON list of exact origins
       CORS_ORIGINS: '${CORS_ORIGINS:-["http://localhost:3000"]}'
       # Proxies allowed to set X-Forwarded-For. Behind a reverse proxy, set this to its address, or
