@@ -6,7 +6,11 @@ so tuning never looks at val_tune, val_calib or test, and never trains on the fu
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
 from typing import Any
+from uuid import uuid4
 
 import numpy as np
 import optuna
@@ -56,6 +60,21 @@ def cv_score(params: dict[str, Any], X: pd.DataFrame, y: np.ndarray, folds: list
     return float(np.mean(rmses)), int(np.mean(iters))
 
 
+def _fingerprint(X: pd.DataFrame, y: np.ndarray, cycles: pd.Series) -> str:
+    """Identify the ordered training data and validation configuration."""
+    digest = hashlib.sha256()
+    schema = []
+    for name, dtype in zip(X.columns, X.dtypes, strict=True):
+        categories = None
+        if isinstance(dtype, pd.CategoricalDtype):
+            categories = [list(map(str, dtype.categories)), dtype.ordered]
+        schema.append((str(name), str(dtype), categories))
+    digest.update(json.dumps([schema, list(CV_VALIDATION_CYCLES)], ensure_ascii=True).encode())
+    for values in (X, pd.Series(y), pd.Series(np.asarray(cycles))):
+        digest.update(pd.util.hash_pandas_object(values, index=False).to_numpy().tobytes())
+    return digest.hexdigest()
+
+
 def tune_xgb(
     X: pd.DataFrame,
     y: np.ndarray,
@@ -64,6 +83,8 @@ def tune_xgb(
     seed: int = 42,
     storage: str | None = None,
     timeout: float | None = None,
+    model_version: str = "default",
+    resume: bool = False,
 ) -> dict[str, Any] | None:
     """Run (or resume) the study until it has `n_trials` completed trials.
 
@@ -72,14 +93,37 @@ def tune_xgb(
     saved `tuning.json` is the reproducible record; a resumed TPE sequence is not bit-identical.
     """
     folds = expanding_window_folds(cycles)
+    if not folds:
+        raise ValueError("No expanding-window validation folds can be formed")
+    if n_trials < 1:
+        raise ValueError("n_trials must be positive")
+    used_cycles = [str(cycles.iloc[va[0]]) for _, va in folds]
+    fingerprint = _fingerprint(X, y, cycles)
     optuna.logging.set_verbosity(optuna.logging.WARNING)
-    study = optuna.create_study(
-        direction="minimize",
-        sampler=optuna.samplers.TPESampler(seed=seed),
-        storage=storage,
-        study_name="xgb_main" if storage else None,
-        load_if_exists=bool(storage),
-    )
+    if resume:
+        if not storage:
+            raise ValueError("Resuming tuning requires persistent storage")
+        candidates = [
+            summary for summary in optuna.study.get_all_study_summaries(storage=storage)
+            if summary.user_attrs.get("model_version") == model_version
+        ]
+        if not candidates:
+            raise ValueError(f"No tuning study found for model version {model_version}")
+        latest = max(candidates, key=lambda summary: summary.user_attrs.get("created_ns", 0))
+        study = optuna.load_study(study_name=latest.study_name, storage=storage,
+                                  sampler=optuna.samplers.TPESampler(seed=seed))
+        if study.user_attrs.get("fingerprint") != fingerprint:
+            raise ValueError("Cannot resume tuning: training data or validation configuration changed")
+    else:
+        study = optuna.create_study(
+            direction="minimize",
+            sampler=optuna.samplers.TPESampler(seed=seed),
+            storage=storage,
+            study_name=f"xgb_{model_version}_{uuid4().hex}" if storage else None,
+        )
+        study.set_user_attr("created_ns", time.time_ns())
+        study.set_user_attr("model_version", model_version)
+        study.set_user_attr("fingerprint", fingerprint)
 
     def objective(trial: optuna.Trial) -> float:
         score, n_iter = cv_score(suggest_params(trial), X, y, folds)
@@ -101,5 +145,5 @@ def tune_xgb(
         "params": {**best.params, "n_estimators": n_estimators},
         "cv_rmse": float(best.value),
         "n_trials": n_trials,
-        "cv_validation_cycles": list(CV_VALIDATION_CYCLES),
+        "cv_validation_cycles": used_cycles,
     }

@@ -114,7 +114,8 @@ def fit_predict(
 
 
 def run(
-    n_trials: int, model_version: str, reuse_tuning: bool, tune_timeout: float | None = None, optuna_db: Path | None = None
+    n_trials: int, model_version: str, reuse_tuning: bool, tune_timeout: float | None = None, optuna_db: Path | None = None,
+    resume_tuning: bool = False,
 ) -> dict[str, Any] | None:
     t0 = time.time()
     pop = load_population()
@@ -133,6 +134,7 @@ def run(
         tuning = tune_xgb(
             feature_frame(train, MAIN_MODEL_FEATURES, levels), train[TARGET].to_numpy(), train["cycle"], n_trials,
             seed=SEED, storage=f"sqlite:///{(optuna_db or out_dir / 'optuna.db').as_posix()}", timeout=tune_timeout,
+            model_version=model_version, resume=resume_tuning,
         )
         if tuning is None:
             return None
@@ -317,13 +319,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--trials", type=int, default=40)
     parser.add_argument("--model-version", default="v1.0.0")
-    parser.add_argument("--reuse-tuning", action="store_true", help="reuse artifacts/<version>/tuning.json if present")
-    parser.add_argument("--tune-timeout", type=float, default=None, help="stop tuning after N seconds; rerun to resume")
+    tuning_mode = parser.add_mutually_exclusive_group()
+    tuning_mode.add_argument("--reuse-tuning", action="store_true", help="reuse artifacts/<version>/tuning.json if present")
+    tuning_mode.add_argument("--resume-tuning", action="store_true", help="resume the latest matching Optuna study")
+    parser.add_argument("--tune-timeout", type=float, default=None, help="stop tuning after N seconds; use --resume-tuning to resume")
     parser.add_argument("--optuna-db", type=Path, default=None, help="Optuna SQLite path (default artifacts/<version>/optuna.db)")
     args = parser.parse_args()
-    results = run(args.trials, args.model_version, args.reuse_tuning, args.tune_timeout, args.optuna_db)
+    results = run(args.trials, args.model_version, args.reuse_tuning, args.tune_timeout, args.optuna_db, args.resume_tuning)
     if results is None:
-        print(f"Tuning incomplete (< {args.trials} trials). Rerun the same command to resume.")
+        print(f"Tuning incomplete (< {args.trials} trials). Rerun with --resume-tuning to continue.")
         return
 
     from src.ml.report import write_report
